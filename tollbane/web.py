@@ -398,6 +398,8 @@ class Room:
             return "They never clearly confirmed it", "no", "Not proof"
         if status == "waiting":
             return ("Waiting for you to cancel it" if sub["route"] == "self" else "Waiting for their reply"), "idle", "Waiting"
+        if status == "active" and date.fromisoformat(sub["last_charge"]) + timedelta(days=sub["period_days"] * 1.5) < self.store.clock().date():
+            return f"{leaks.price(sub)}. No charge since {pages.day(sub['last_charge'])}", "idle", "Looks ended"
         return leaks.price(sub) + (f". {self.bot.on(sub)}" if self.bot.on(sub) else ""), "idle", "Keeping" if status == "keep" else "Looks normal"
 
     def home(self, notice="", code=200):

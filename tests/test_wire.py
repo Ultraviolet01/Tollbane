@@ -201,3 +201,10 @@ def test_claude_request_and_answers(tmp_path):
     with pytest.raises(AIError):
         c.extract_charges("x")
     web.shutdown()
+
+
+def test_a_voice_note_reaches_deepgram_as_sound(world):
+    from tollbane.services import Deepgram
+    assert Deepgram(world.cfg.deepgram_url).hear(b"OggS", "audio/ogg", ["Eleven Labs"]).startswith("hi ")
+    method, path, body = world.seen[-1]
+    assert body == b"OggS" and "keyterm=Eleven+Labs" in path and "mip_opt_out=true" in path

@@ -83,6 +83,7 @@ class House:
                     app.bot.services.mail = self.mail     # only to read replies: may_send is off
                 if self.ai:
                     app.bot.services.ai = Allowance(self.ai, lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai))
+                app.bot.may_listen = lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai)
                 app.bot.forget = lambda: self.accounts.forget(person_id)
                 self.apps[person_id] = app
                 if self.running:

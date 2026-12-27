@@ -27,6 +27,7 @@ It runs in the same program as the bot, so both show the same thing and use the 
 
 - **Signing in:** by connecting Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
 - **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
+- **Voice notes:** in Telegram you can say “cancel my Netflix”. Deepgram turns it into words, and plain code matches the company. A voice note can start a request, but never approve one.
 - **More than one Gmail:** each person can connect up to 3 (`TOLLBANE_GMAILS`). The same company on two of them stays two subscriptions, and each request leaves from the Gmail that's on that account.
 - **The first scan** starts by itself, and then once a week. It also looks right after a cancelled subscription would have charged you. "Scan Gmail" on the website or `/scan` in Telegram looks at once, and the weekly scan can be turned off in Settings.
 - **Overview, Approvals and Settings** are in the sidebar. Approvals shows what is waiting for you, approved and rejected.

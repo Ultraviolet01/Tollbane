@@ -258,8 +258,16 @@ class Deepgram:
         self.url = url.rstrip("/")
 
     def transcribe(self, recording_url):
-        out = call("Deepgram", "POST", f"{self.url}/v1/listen?model=nova-3&smart_format=true",
-                   {"url": recording_url}, timeout=120)
+        return self._words(call("Deepgram", "POST", f"{self.url}/v1/listen?model=nova-3&smart_format=true",
+                                {"url": recording_url}, timeout=120))
+
+    def hear(self, audio, kind="audio/ogg", names=()):
+        """A voice note. The names help it with companies it would mishear. Deepgram is asked not to learn from it."""
+        ask = [("model", "nova-3"), ("smart_format", "true"), ("mip_opt_out", "true"), *(("keyterm", n[:40]) for n in list(names)[:40])]
+        return self._words(call("Deepgram", "POST", f"{self.url}/v1/listen?{urlencode(ask)}", data=audio, headers={"Content-Type": kind}, timeout=40)).strip()
+
+    @staticmethod
+    def _words(out):
         try:
             return out["results"]["channels"][0]["alternatives"][0]["transcript"]
         except (KeyError, IndexError):
@@ -291,6 +299,7 @@ class Services:
         if cfg.google_client_id and cfg.site_url:
             from .gmail import Mailboxes
             self.gmail = Mailboxes(cfg, store)
+        self.listen = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None      # voice notes
         self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
         if cfg.practice:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()

@@ -7,7 +7,7 @@ import shutil
 from datetime import date, timedelta
 from html import escape as e
 
-from . import billing, checker, evidence, leaks, lock, reader, spots
+from . import billing, checker, evidence, leaks, lock, reader, spots, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -20,6 +20,7 @@ HELP = ("<b>What I can do</b>\n"
         "/scan  look through your Gmail for subscriptions and trials\n/subs  your subscriptions\n/approvals  what is waiting for your yes\n/status  the scoreboard\n/history  everything I've done\n"
         "/trial <i>name date price</i>  warn me before a trial bills\n/account  the name and email companies know you by\n"
         "/proof <i>number</i>  get the evidence for one subscription\n/delete  erase everything\n\n"
+        "🎙 You can also send a voice note, like “cancel my Netflix”.\n\n"
         "I never cancel, send or call without your yes.")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
@@ -39,6 +40,7 @@ class Bot:
         self.store, self.cfg, self.tg, self.services = store, cfg, telegram, services
         self.worker = None                                # set by app.py
         self.scanner = Scanner(store, cfg, services, self.scanned)
+        self.may_listen = lambda: True                    # set by house.py for guests: voice notes cost money too
         self.forget = lambda: None                        # set by house.py: signs the owner out everywhere
 
     # sending ------------------------------------------------------------------
@@ -88,6 +90,8 @@ class Bot:
                 self._statement(message)
             elif "photo" in message:
                 self._photo(message)
+            elif "voice" in message:
+                self._voice(message["voice"])
             elif "text" in message:
                 self._text(message["text"].strip())
         except lock.Locked as err:
@@ -153,6 +157,53 @@ class Bot:
                 self.say(text, [[b("📁 Prepare a dispute", f"dispute:{sub_id}")], [b("It's fine", f"keep:{sub_id}")]])
             else:
                 self.say(text, [[b("✂️ Cancel it", f"cancel:{sub_id}"), b("👍 Keep", f"keep:{sub_id}")], [b("🤔 Not sure", f"unsure:{sub_id}")]])
+
+    # voice --------------------------------------------------------------------
+
+    def _voice(self, note):
+        """Turns a voice note into the same thing as pressing a button. The recording isn't kept."""
+        if not self.services.listen:
+            return self.say("I can't listen to voice notes yet. Please type it, or use /help.")
+        if note.get("duration", 0) > 60 or note.get("file_size", 0) > 2_000_000:
+            return self.say("That one is long. Please keep voice notes under a minute.")
+        if not self.may_listen():
+            return self.say("You've used all your voice notes for today. Please type it instead.")
+        known = {}
+        for s in spots.visible(self.store):
+            known.setdefault(s["company"], []).append(("spot", s))
+        for s in self.store.all("SELECT * FROM subscriptions WHERE status!='cancelled'"):
+            known.setdefault(s["company"], []).append(("sub", s))
+        text = self.services.listen.hear(self.tg.download(note["file_id"]), note.get("mime_type") or "audio/ogg", list(known))
+        self.store.log("voice note heard", "ok" if text else "nothing")
+        if not text:
+            return self.say("🎙 I couldn't hear any words in that. Please try again, or type it.")
+        want, names = voice.understand(text, list(known))
+        self.say(f"🎙 I heard: “{e(text[:300])}”")
+        found = [x for n in names for x in known[n]]
+        subs = {s["company_key"] for kind, s in found if kind == "sub"}
+        found = [(kind, s) for kind, s in found if kind == "sub" or s["company_key"] not in subs]       # not the same one twice
+        if want == "yes":
+            self.say("🔒 I don't take a spoken yes, because anybody could say it. Please tap <b>Approve</b> yourself.")
+            return self._approvals("")
+        if want in ("cancel", "keep") and len(found) == 1:
+            kind, s = found[0]
+            if want == "cancel":
+                return self._cancel(s if kind == "sub" else spots.subscription(self.store, s, self.cfg.currency))
+            if kind == "sub":
+                return self._keep(s)
+            spots.dismiss(self.store, s)
+            return self.say(f"👍 Keeping <b>{e(s['company'])}</b>. I won't mention it again.")
+        if want in ("cancel", "keep") and found:
+            mark = "✂️" if want == "cancel" else "👍"
+            return self.say("Which one do you mean?", [[b(f"{mark} {s['company']}{f' · {self.on(s)}' if self.on(s) else ''}"[:60], f"{'spot' if kind == 'spot' else ''}{want}:{s['id']}")] for kind, s in found[:10]])
+        if want in ("cancel", "keep"):
+            self.say("I don't have a subscription with that name. These are the ones I know:")
+            return self._subs("")
+        if want == "scan":
+            return self._scan("")
+        if want == "list" or found:
+            return self._subs("")
+        self.say("I can cancel something, keep it, scan your Gmail or list your subscriptions. Try “cancel my Netflix”.")
 
     # buttons ------------------------------------------------------------------
 

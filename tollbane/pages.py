@@ -608,7 +608,7 @@ def privacy(practice, gmail):
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
-<h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it.</li>
+<h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note also goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web. Company replies may go there for a second check.</li>
 <li>A PDF that can’t be read the simple way also goes to Anthropic, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
