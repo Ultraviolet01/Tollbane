@@ -249,7 +249,7 @@ def home(data, token):
     if scan is None:
         look = f'''<div class="item">{tint("upload")}<div class="fill"><h2 class="h3">Bank statement</h2><p class="s">Read once and not kept</p></div>{link("Send one", "/add", "white")}</div>'''
     else:
-        when = {"running": "Scanning now…", "done": f'Last scan {day(scan.get("done_at") or "2000-01-01")}, {scan.get("read", 0)} new emails checked'}.get(scan.get("state"), "The last scan stopped early" if scan else "Not scanned yet")
+        when = {"running": "Scanning now…", "done": f'Last scan {day(scan.get("done_at") or "2000-01-01")}, {scan.get("read", 0)} new emails checked' + (f". Next one {day(scan["next"].isoformat())}" if scan.get("next") else "")}.get(scan.get("state"), "The last scan stopped early" if scan else "Not scanned yet")
         go = link("See progress", "/scan", "white") if scan.get("state") == "running" else press("Scan now", "/scan", token, "white", "search", busy="Starting…")
         look = f'''<div class="item">{tint("mail")}<div class="fill"><h2 class="h3">Your Gmail</h2><p class="s">{when}</p></div><div class="acts">{go}{link("Add a statement", "/add", "text")}</div></div>'''
     if not data["any"]:
@@ -468,7 +468,7 @@ def kept(sub, watch, token):
 
 # history and connections -----------------------------------------------------------------------------
 
-STEPS = {"statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
+STEPS = {"weekly scan": "Changed the weekly scan", "statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
          "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended",
          "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
          "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
@@ -492,7 +492,7 @@ def history(days, intact):
 <p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
 
 
-def settings(person, last, box, profile, token, gmail, google, telegram, owner):
+def settings(person, last, box, profile, token, gmail, google, telegram, owner, weekly=None):
     def row(ic, title, badge, text, *buttons):
         return f'<li class="item">{tint(ic)}<div style="flex:1 1 240px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{title}</h2>{badge}</div><p class="p any">{text}</p></div><div class="acts">{"".join(buttons)}</div></li>'
     on = pill("yes", "Connected")
@@ -505,7 +505,12 @@ def settings(person, last, box, profile, token, gmail, google, telegram, owner):
         mail = row("mail", "Gmail", pill("idle", "Not yet"), "Soon: find subscriptions, and send approved requests from your own address", link("Set up", "/setup", "white") if owner else "")
     chat = (row("send", "Telegram", on, f"{who}. Your chat answers only you", link("Change", "/telegram?again=1", "white"), press("Remove", "/telegram/off", token, "text") if person["google_id"] else "") if telegram
             else row("send", "Telegram", pill("idle", "Optional"), "Approve requests and get your proof in a chat", link("Connect", "/telegram", "white")))
-    more = (row("check", "Your details", "", f'{e(profile["name"])}, {e(profile["email"])}' if profile else "The name and email companies know you by", link("Change" if profile else "Add", "/account", "white"))
+    look = ""
+    if weekly:
+        on_, when = weekly
+        look = row("clock", "Weekly scan", pill("yes", "On") if on_ else pill("idle", "Off"), (f"Looks for new subscriptions and price rises. Next one {day(when.isoformat())}" if when else "Looks for new subscriptions and price rises every week")
+                   if on_ else "Tollbane only looks when you press Scan Gmail", press("Turn off" if on_ else "Turn on", "/weekly", token, "white", on="no" if on_ else "yes"))
+    more = (look + row("check", "Your details", "", f'{e(profile["name"])}, {e(profile["email"])}' if profile else "The name and email companies know you by", link("Change" if profile else "Add", "/account", "white"))
             + row("file", "Bank statement", "", f"Covers up to {day(last['end'], True)}. The file wasn’t kept" if last else "Catches payments that never sent a receipt", link("Send one", "/add", "white"))
             + (row("lock", "Evidence copies", pill("yes", "On"), "Every receipt is also saved to your Box") if box else "")
             + row("history", "History", "", "Everything Tollbane did, in order", link("Open", "/history", "white")))
@@ -545,7 +550,7 @@ def message(first, second, text, button="Go home", href="/"):
 
 def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
-<li>It searches for words like “receipt” and “subscription”. It keeps the company, price and date of what you pay for regularly, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
+<li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt” and “subscription”. It keeps the company, price and date of what you pay for regularly, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
 <li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>
 <li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""

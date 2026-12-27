@@ -543,3 +543,92 @@ def test_only_the_owner_can_save_the_codes(tmp_path, clock, google):
 def test_the_configured_address_beats_the_host_header(house):
     b = sign_in(house, OWNER)
     assert "https://t.example/gmail/back" in b.get("/setup").text and 'content="https://t.example/static/preview.jpg"' in b.get("/").text
+
+
+# the weekly scan -------------------------------------------------------------------------------------
+
+def test_it_looks_again_every_week_and_only_speaks_if_there_is_news(house, google, clock):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 3)
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    link_telegram(house, b, ADA)
+    assert "Next one 3 January" in b.get("/home").text and "Next one 3 January" in b.get("/settings").text
+    first, said = app.bot.scanner.thread, len(house.telegram.sent)
+    clock.forward(days=6, hours=23)
+    house.tick()
+    assert app.bot.scanner.thread is first                # not yet
+    clock.forward(hours=2)
+    house.tick()
+    finish_scan(house, app)
+    assert app.bot.scanner.thread is not first and len(house.telegram.sent) == said   # nothing new, so no message
+    clock.forward(days=7)
+    google.arrive("Hulu <info@hulu.com>", "Your receipt", "Hulu charged you $7.99 monthly", 1)
+    house.tick()
+    finish_scan(house, app)
+    text = "".join(m["text"] for m in house.telegram.sent[said:])
+    assert "weekly scan found something" in text and "Hulu" in text and "Hulu" in b.get("/home").text
+
+
+def test_the_weekly_scan_can_be_turned_off(house, google, clock):
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    first = app.bot.scanner.thread
+    assert "Turn on" in b.get("/settings").post("/weekly", on="no").text
+    clock.forward(days=20)
+    house.tick()
+    assert app.bot.scanner.thread is first
+    assert "Turn off" in b.get("/settings").post("/weekly", on="yes").text
+    house.tick()
+    finish_scan(house, app)
+    assert app.bot.scanner.thread is not first
+
+
+def test_a_failed_scan_waits_a_day_before_trying_again(house, google, clock, monkeypatch):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 3)
+    monkeypatch.setattr(Reader, "down", True)
+    with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    first = app.bot.scanner.thread
+    for _ in range(3):
+        house.tick()
+    assert app.bot.scanner.thread is first
+    monkeypatch.setattr(Reader, "down", False)
+    clock.forward(days=1, minutes=1)
+    house.tick()
+    finish_scan(house, app)
+    assert app.store.one("SELECT 1 FROM charges")
+
+
+def test_it_looks_right_after_a_cancelled_plan_would_have_charged(house, google, clock):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 28)     # so the next one is due in 2 days
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    b.get("/sub/1/reach")
+    app.store.run("UPDATE subscriptions SET status='cancelled', confirmed_at=?, confirmed_by='company'", app.store.now())
+    first = app.bot.scanner.thread
+    clock.forward(days=5)
+    house.tick()
+    assert app.bot.scanner.thread is first
+    clock.forward(days=1)                                 # 2 days, plus 4 for the charge to arrive
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 0)
+    house.tick()
+    finish_scan(house, app)
+    assert app.bot.scanner.thread is not first and "New charge" in b.get("/home").text and "To my bank," in b.get("/sub/1").text
+    again = app.bot.scanner.thread
+    house.tick()
+    assert app.bot.scanner.thread is again                # once, not on every tick
+
+
+def test_waking_up_from_outside(house, google, monkeypatch):
+    import urllib.request
+    from tollbane import app as main
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    s = main.server(house, 0)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    with urllib.request.urlopen(f"http://127.0.0.1:{s.server_port}/wake") as r:
+        assert r.status == 200 and r.read() == b"ok"
+    s.shutdown()

@@ -27,7 +27,7 @@ It runs in the same program as the bot, so both show the same thing and use the 
 
 - **Signing in:** by connecting Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
 - **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
-- **The first scan** starts by itself. After that use "Scan Gmail" on the website or `/scan` in Telegram.
+- **The first scan** starts by itself, and then once a week. It also looks right after a cancelled subscription would have charged you. "Scan Gmail" on the website or `/scan` in Telegram looks at once, and the weekly scan can be turned off in Settings.
 - **Overview, Approvals and Settings** are in the sidebar. Approvals shows what is waiting for you, approved and rejected.
 - **Who can sign in:** only you, until you set `TOLLBANE_SIGNUPS=open`. Then anyone can join, up to 50 people.
 - **Guests:** each has a separate database, approvals and history. They get practice mode until you set both `TOLLBANE_MODE` and `TOLLBANE_GUESTS` to `live`, and have a daily limit on AI use.
@@ -80,7 +80,7 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
    Requests without your webhook secret are refused.
 6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
 7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
-8. Reminders need the Sprite awake too. Have something open `https://your-sprite-url/health` a few times a day.
+8. Weekly scans, reminders and replies need the Sprite awake too. `.github/workflows/wake.yml` opens `/wake` four times a day: put your own address in it. GitHub pauses this after 60 days without a change to the repository. On Sprites 2 you can use a Sprite automation instead.
 
 To run on your own computer instead: set the same values and use `python -m tollbane`.
 

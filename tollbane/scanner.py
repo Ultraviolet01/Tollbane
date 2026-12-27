@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import leaks
 from .ai import AIError
+from .db import iso
 from .reader import SYMBOLS, company_of, parse_amount, parse_date
 from .services import ServiceError
 
@@ -13,13 +14,15 @@ WORDS = "receipt invoice payment paid subscription renew renewal renews renewed 
 LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription"}'
 DAYS, MOST, BATCH, LETTERS = 400, 400, 20, 2500
 MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
+WEEK, RETRY = timedelta(days=7), timedelta(days=1)
+AT_ONCE = threading.Semaphore(3)                          # scans running at the same time, for everybody together
 SAME = 4                                                  # days between a receipt and the same charge on a statement
 
 
 class Scanner:
     def __init__(self, store, cfg, services, tell):
         self.store, self.cfg, self.services, self.tell = store, cfg, services, tell
-        self.thread = None
+        self.thread, self.alone = None, False
 
     @property
     def busy(self):
@@ -32,10 +35,33 @@ class Scanner:
             now["state"] = "stopped"                      # Tollbane restarted in the middle
         return now
 
-    def start(self, background=True):
+    def due(self):
+        """Is it time to look again without being asked?"""
+        last = self.state
+        if not last or last["state"] == "running" or not self.store.get("weekly", True):
+            return False                                  # the very first look starts when Gmail is connected
+        if last["at"] <= iso(self.store.clock() - (WEEK if last["state"] == "done" else RETRY)):
+            return True
+        # Something was cancelled: look right after the day it would have been charged.
+        today = self.store.now()[:10]
+        for sub in self.store.all("SELECT next_bill FROM subscriptions WHERE status='cancelled'"):
+            day = (date.fromisoformat(sub["next_bill"]) + timedelta(days=leaks.GRACE + 1)).isoformat()
+            if last["at"][:10] < day <= today:
+                return True
+        return False
+
+    def next_day(self):
+        """When the next scan starts by itself, or None."""
+        last = self.state
+        if last.get("state") != "done" or not self.store.get("weekly", True):
+            return None
+        return (datetime.strptime(last["at"], "%Y-%m-%dT%H:%M:%SZ") + WEEK).date()
+
+    def start(self, background=True, alone=False):
         """Returns False if there is nothing to scan with, or a scan is already running."""
         if self.busy or not (self.services.gmail and self.services.gmail.address and self.services.ai):
             return False
+        self.alone = alone                                # nobody asked for this one, so stay quiet if there is nothing new
         self._put(state="running", read=0, total=0, found=0, at=self.store.now(), note="")
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -48,7 +74,8 @@ class Scanner:
 
     def _run(self):
         try:
-            self._scan()
+            with AT_ONCE:
+                self._scan()
         except (ServiceError, AIError) as err:
             self.store.log("Gmail scan stopped", "error", str(err))
             self._put(state="failed", note=str(err) if isinstance(err, ServiceError) else "Tollbane has used its AI allowance for today. Please try again tomorrow."
@@ -90,7 +117,7 @@ class Scanner:
         subs = len({f["sub_id"] for f in found})
         self._put(state="done", read=len(ids), found=subs, note=f"{unread} emails couldn't be opened." if unread else "")
         self.store.log("Gmail scanned", "ok", f"{len(ids)} emails checked, {new} charges found. Only company, price and date are kept.")
-        self.tell(found, len(ids))
+        self.tell(found, len(ids), self.alone)
 
     def _read(self, batch):
         said = self.services.ai.read_receipts([{"from": m["from"][:120], "subject": m["subject"][:200], "sent": _day(m).isoformat(), "text": m["text"][:LETTERS]} for m in batch])

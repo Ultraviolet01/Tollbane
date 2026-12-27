@@ -54,6 +54,11 @@ class Tollbane:
     def tick(self):
         with self.turn:
             self._safely("worker", self.worker.tick)
+            self._safely("weekly scan", self._weekly)
+
+    def _weekly(self):
+        if self.bot.scanner.due():
+            self.bot.scanner.start(alone=True)
 
     def _safely(self, what, step):
         try:
@@ -143,6 +148,7 @@ def mail_path(secret):
 def server(app, port=8080):
     from . import web
     secret, site = app.cfg.webhook_secret, hasattr(app, "accounts")
+    waking = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 60                                     # a stuck visitor doesn't hold a thread for ever
@@ -175,7 +181,21 @@ def server(app, port=8080):
         def do_GET(self):
             if self.path == "/health":
                 return self._reply(200)
+            if self.path == "/wake":                     # .github/workflows/wake.yml
+                return self._wake()
             self._site("GET") if site else self._reply(404, "")
+
+        def _wake(self):
+            """Stays open while there is work, so the Sprite stays up. One at a time: anybody can call this."""
+            if waking.acquire(blocking=False):
+                try:
+                    time.sleep(5)                        # long enough for everyone's turn to come round
+                    app.hold(50)
+                finally:
+                    waking.release()
+            if app.busy():
+                keep_awake(app)
+            self._reply(200)
 
         def do_HEAD(self):
             self._site("GET", show=False) if site else self._reply(404, "")

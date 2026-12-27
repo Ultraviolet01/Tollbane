@@ -181,7 +181,7 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
-        ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("GET", "/export", "export"),
+        ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"),  ("POST", "/logout", "logout"))]
 
     # What still works before Gmail is connected.
@@ -269,6 +269,11 @@ class Room:
     def scan_state(self):
         now = self.bot.scanner.state
         return data({"mark": now.get("state", ""), "read": now.get("read", 0), "total": now.get("total", 0)})
+
+    def weekly(self):
+        self.store.put("weekly", self.form.get("on") == "yes")
+        self.store.log("weekly scan", "on" if self.form.get("on") == "yes" else "off")
+        return go("/settings")
 
     def start_scan(self):
         self.bot.scanner.start()
@@ -381,7 +386,7 @@ class Room:
         info = {"any": bool(decide or rest), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
                 "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
                 "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
-        info["scan"] = self.bot.scanner.state if self._can_scan() else None
+        info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
         info["waiting"] = self._waiting()
         return self.inside("Overview", "Overview", pages.home(info, self.token), 940, notice, code)
 
@@ -608,7 +613,8 @@ class Room:
     def settings(self):
         last = self.store.one("SELECT * FROM statements ORDER BY end DESC")
         return self.inside("Settings", "Settings", pages.settings(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token,
-                           self.bot.services.gmail.address if self.bot.services.gmail else "", self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id), 800)
+                           self.bot.services.gmail.address if self.bot.services.gmail else "", self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id,
+                           (self.store.get("weekly", True), self.bot.scanner.next_day()) if self._can_scan() else None), 800)
 
     # the owner's set-up page --------------------------------------------------
 

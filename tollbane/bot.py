@@ -465,9 +465,11 @@ class Bot:
             return self.say("🔎 Looking through your Gmail for subscriptions, trials and price rises. I'll tell you when I'm done.")
         self.say("I'm already looking. I'll tell you when I'm done." if self.scanner.busy else "I can't scan right now. Please try again later.")
 
-    def scanned(self, found, emails):
+    def scanned(self, found, emails, alone=False):
         """Called when a Gmail scan ends."""
-        self.say(f"✅ I checked {emails} email{'s' if emails != 1 else ''} in your Gmail. I keep only the company, price and date.")
+        if alone and not found:
+            return                                        # a weekly look that found nothing is not worth a message
+        self.say(("🗓 <b>Your weekly scan found something.</b>\n" if alone else "") + f"✅ I checked {emails} email{'s' if emails != 1 else ''} in your Gmail. I keep only the company, price and date." + ("" if alone else " I'll look again every week." if self.store.get("weekly", True) else ""))
         self._report(found)
 
     def _approvals(self, _):
