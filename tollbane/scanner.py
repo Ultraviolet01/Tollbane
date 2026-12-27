@@ -4,7 +4,7 @@ import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 
-from . import leaks, spots
+from . import billing, leaks, spots
 from .ai import AIError
 from .db import iso
 from .reader import SYMBOLS, company_of, parse_amount, parse_date
@@ -15,7 +15,7 @@ LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "au
 LOOK += 'subject:premium subject:expires subject:expiring subject:"your plan" subject:"price change" subject:"price increase" subject:"new price" '
 LOOK += '"your trial" "trial period" "trial ends" "trial will end" "trial has started" "payment failed" "payment was declined" "payment was unsuccessful"}'
 DAYS, MOST, BATCH, LETTERS = 400, 600, 20, 2500
-LOOKS_FOR = 2                                             # goes up when a scan learns to find more, so old emails are read once more
+LOOKS_FOR = 4                                             # goes up when a scan learns to find more, so old emails are read once more
 MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
 WORTH = re.compile(r"\btrial\b|\bsubscription|\bmembership|\brenew|\bpremium\b|\byour plan\b|\bprice (?:change|increase)|\bnew price|\bpayment (?:failed|declined|was)", re.I)
 AGAIN = {"done": timedelta(days=7), "failed": timedelta(days=1), "stopped": timedelta(minutes=2)}
@@ -92,6 +92,11 @@ class Scanner:
         gmail = self.services.gmail
         if self.store.get("looks_for", 1) < LOOKS_FOR:
             self.store.run("DELETE FROM mail_seen")
+            for row in self.store.all("SELECT * FROM spotted"):
+                if leaks.brand(row["company_key"]) != row["company_key"]:       # it was saved under a longer name, so it is found again
+                    self.store.run("DELETE FROM reminders WHERE id=? AND done=0", row["reminder"])
+                    self.store.run("DELETE FROM spotted WHERE id=?", row["id"])
+            self.store.run("DELETE FROM clues WHERE kind!='biller'")
             self.store.put("looks_for", LOOKS_FOR)
         self.spotted = set()
         ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST, patient=True)
@@ -152,6 +157,8 @@ class Scanner:
             return False
         day, cents = _day(m), amount[0] if shown else None
         period = min(leaks.NAMES, key=lambda d: abs(d - r["every_days"])) if r["every_days"] > 0 else 0
+        if r["kind"] not in ("charge", "ended") or r["kind"] == "charge" and shown and period:
+            billing.learn(self.store, m, company, key, day, r["kind"] == "charge")
         if r["kind"] != "charge":
             self._spot(r, company, day, f"{m['subject']}\n{m['text'][:LETTERS]}", cents, currency, period)
             return False

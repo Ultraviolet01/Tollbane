@@ -13,8 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from email.utils import formataddr
 from functools import partial
+from html import unescape
 from urllib.parse import quote, urlencode
 
+from .billing import verified
 from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
@@ -143,7 +145,8 @@ class Gmail:
     def read(self, message_id):
         m = self._get(f"messages/{quote(message_id, safe='')}", format="full")
         head = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
-        return {"id": m["id"], "thread": m.get("threadId", ""), "from": head.get("from", ""), "subject": head.get("subject", ""),
+        checks = next((h["value"] for h in m.get("payload", {}).get("headers", []) if h["name"].lower() == "authentication-results"), "")     # the first is Gmail's own
+        return {"id": m["id"], "domain": verified(head.get("from", ""), checks), "links": _links(m.get("payload", {})), "thread": m.get("threadId", ""), "from": head.get("from", ""), "subject": head.get("subject", ""),
                 "at": int(m.get("internalDate", 0)) // 1000, "text": _words(m.get("payload", {}))}
 
     def read_many(self, ids, done=lambda: None):
@@ -199,8 +202,8 @@ def _message(payload):
     return m
 
 
-def _words(part):
-    """The words of a message. Plain text if there is some, otherwise the words on the page."""
+def _bodies(part):
+    """The plain text and the web page of a message."""
     found = {"text/plain": "", "text/html": ""}
 
     def walk(p):
@@ -211,7 +214,20 @@ def _words(part):
         for child in p.get("parts") or []:
             walk(child)
     walk(part)
-    text, page = found["text/plain"].strip(), found["text/html"]
+    return found["text/plain"].strip(), found["text/html"]
+
+
+def _links(part):
+    """(words, address) of the links in a message."""
+    text, page = _bodies(part)
+    links = [(" ".join(plain(words).split()), unescape(url).strip()) for url, words in re.findall(r"""(?is)<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""", page)]
+    links += [(before.strip(" :-<([\"'"), url.rstrip(".,;")) for before, url in re.findall(r"""([^\n]{0,80}?)\s*(https://[^\s"'<>()\[\]]+)""", text)]
+    return [(words[:80], url) for words, url in links if words and url.startswith("https://")][:300]
+
+
+def _words(part):
+    """The words of a message. Plain text if there is some, otherwise the words on the page."""
+    text, page = _bodies(part)
     # Some companies put "please view this in a browser" in the plain part.
     return plain(page) if page and (len(text) < 80 or not re.search(r"\d", text)) else text
 

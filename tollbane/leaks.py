@@ -18,7 +18,7 @@ def money(cents, currency):
 
 def brand(key):
     """"spotifypremium" and "spotify" are the same company."""
-    return re.sub(r"(?<=\w{3})(?:pro|professional|premium|plus|standard|basic|individual|family|teams?|business|personal|unlimited)$", "", key)
+    return re.sub(r"(?<=\w{3})(?:pro|professional|premium|plus|standard|basic|individual|family|teams?|business|personal|unlimited|pbc)$", "", key)
 
 
 def price(sub):

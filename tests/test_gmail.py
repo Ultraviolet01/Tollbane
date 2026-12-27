@@ -59,7 +59,7 @@ def google(clock, monkeypatch):
                 H.opened.append(m["id"])
                 part = {"mimeType": m["kind"], "body": {"data": b64(m["text"])}}
                 out = {"id": m["id"], "threadId": m["thread"], "internalDate": str(m["at"] * 1000),
-                       "payload": {"mimeType": "multipart/alternative", "headers": [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}], "parts": [part]}}
+                       "payload": {"mimeType": "multipart/alternative", "headers": [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}, *([{"name": "Authentication-Results", "value": m["checks"]}] if m["checks"] else [])], "parts": [part]}}
             if self.command == "GET" and H.too_fast:
                 H.too_fast.pop()
                 code, out = 403, {"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded"}]}}
@@ -76,8 +76,9 @@ def google(clock, monkeypatch):
     H.too_fast = []
     H.who, H.scope, H.refresh, H.sending, H.lasting = "ada@gmail.com", f"openid email profile {READ} {SEND}", 200, 200, True
 
-    def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain"):
+    def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain", checks=None):
         H.box.append({"id": f"m{len(H.box)}", "thread": thread or f"t{len(H.box)}", "from": sender, "subject": subject, "text": text, "receipt": receipt, "kind": kind,
+                      "checks": f"mx.google.com; dkim=pass; dmarc=pass (p=REJECT) header.from={sender.split('@')[1].strip('>')}" if checks is None else checks,
                       "at": int((clock() - timedelta(days=days_ago)).timestamp())})
     H.arrive = arrive
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -716,9 +717,9 @@ def test_the_scan_slows_down_when_google_asks(house, google, clock):
 
 # trials, plans and notices ---------------------------------------------------------------------------
 
-def notice(google, subject, text, days_ago=1, sender="Canva <no-reply@canva.com>", **said):
-    Reader.said.append({"kind": "trial", "company": "Canva", **said})
-    google.arrive(sender, subject, f"{text} #{len(Reader.said) - 1}", days_ago)
+def notice(google, subject, text, days_ago=1, sender="Canva <no-reply@canva.com>", kind="", checks=None, html="", **said):
+    Reader.said.append({"kind": kind or "trial", "company": "Canva", **said})
+    google.arrive(sender, subject, f"{html}{text} #{len(Reader.said) - 1}", days_ago, kind="text/html" if html else "text/plain", checks=checks)
 
 
 def scanned(house, b=None):
@@ -869,3 +870,147 @@ def test_a_plan_name_does_not_make_another_company(house, google, clock):
     app.bot.scanner.start(background=False)
     rows = app.store.all("SELECT * FROM subscriptions WHERE company LIKE 'Canva%'")
     assert len(rows) == 1 and rows[0]["cents"] == 1299
+
+
+# who bills, fees and cancel links --------------------------------------------------------------------
+
+PAID = dict(kind="charge", amount="12.99", currency="USD", every_days=30)
+
+
+def reach(house, b, company="Canva"):
+    app = me(house)
+    if not app.store.get("profile"):
+        b.get("/account").post("/account", name="Ada Obi", email="ada@gmail.com")
+    sub = app.store.one("SELECT * FROM subscriptions WHERE company LIKE ?", company + "%")
+    return app, sub, b.post(f"/sub/{sub['id']}/cancel").text
+
+
+def test_apple_bills_it_so_the_company_is_never_emailed(house, google, clock):
+    notice(google, "Your receipt from Apple", "Canva: Design. Monthly $12.99", 3, "Apple <no_reply@email.apple.com>", **PAID)
+    notice(google, "Thanks for paying", "Canva Pro receipt $12.99", 2, **PAID)             # the app's own email about the same payment
+    b, app = scanned(house)
+    assert "Paid through Apple" in b.get("/home").text
+    app, sub, text = reach(house, b)
+    assert "with Apple." in text and "apps.apple.com/account/subscriptions" in text and "Send from your Gmail" not in text
+    assert not app.store.one("SELECT 1 FROM activity WHERE action='contact search'")
+    b.post(f"/sub/{sub['id']}/contact", contact="help@canva.com")
+    said = b.post(f"/sub/{sub['id']}/route", route="gmail").text                           # even if somebody asks for it directly
+    assert "only Apple can stop them" in said and not app.store.one("SELECT 1 FROM approvals") and not google.sent
+    b.post(f"/sub/{sub['id']}/self")
+    assert "Open Apple" in b.get(f"/sub/{sub['id']}").text
+    b.post(f"/sub/{sub['id']}/paste", text="Your subscription has been cancelled. You can use Canva until 3 January 2027.")
+    assert app.store.sub(sub["id"])["status"] == "cancelled" and app.store.sub(sub["id"])["confirmed_by"] == "user"
+
+
+def test_saying_it_is_not_through_apple(house, google, clock):
+    notice(google, "Your receipt from Apple", "Canva. Monthly $12.99", 3, "Apple <no_reply@email.apple.com>", **PAID)
+    b, app = scanned(house)
+    app, sub, text = reach(house, b)
+    assert "I’ll do it myself" in b.post(f"/sub/{sub['id']}/direct").text and "with Apple" not in b.text
+
+
+def test_a_store_name_alone_proves_nothing(house, google):
+    from datetime import date
+    from tollbane import billing
+    for n, (sender, text, checks) in enumerate([
+            ("Apple <no_reply@email.apple.com>", "Canva receipt $12.99", ""),                                      # Gmail didn't confirm the sender
+            ("Apple <no_reply@email.apple.com>", "Canva receipt $12.99", "mx.google.com; dmarc=fail header.from=email.apple.com"),
+            ("Apple <no_reply@email.apple.com>", "Canva receipt $12.99", "evil.example; dmarc=pass header.from=email.apple.com"),
+            ("Apple <no_reply@apple-billing.com>", "Canva receipt $12.99", None),
+            ("Canva <a@canva.com>", "Canva receipt $12.99. If you subscribed through Apple, cancel there.", None),
+            ("Canva <a@canva.com>", "Canva receipt $12.99. Paid with Apple Pay.", None),
+            ("AWS <no-reply-aws@amazon.com>", "Amazon Web Services Canva $12.99", None)]):
+        google.box = []
+        google.arrive(sender, "Receipt", text, checks=checks)
+        m = {"from": sender, "text": text, "domain": billing.verified(sender, google.box[0]["checks"])}
+        assert billing.biller(m, text) == "direct", text
+    for sender, text, want in (("Google Play <googleplay-noreply@google.com>", "", "google"), ("PayPal <service@intl.paypal.com>", "", "paypal"), ("x <a@amazon.co.uk>", "Prime", "amazon"),
+                               ("Canva <a@canva.com>", "You are billed through the App Store.", "apple"), ("Canva <a@canva.com>", "Payment method: PayPal", "paypal"), ("Google <payments-noreply@google.com>", "", "direct")):
+        assert billing.biller({"from": sender, "domain": sender.split("@")[1].strip(">")}, text) == want, sender
+
+
+def test_paypal_means_two_steps(house, google):
+    notice(google, "Receipt for your payment", "You paid $12.99 to Canva", 3, "PayPal <service@paypal.com>", **PAID)
+    b, app = scanned(house)
+    app, sub, text = reach(house, b)
+    assert "Then stop it in PayPal too" in text and "paypal.com/myaccount/autopay" in text and "I’ll do it myself" in text
+
+
+def test_a_bank_line_shows_the_store_too(house, google):
+    google.box = []
+    b, app = scanned(house)
+    b.get("/add").upload(b"Date,Description,Amount\n" + b"".join(f"2026-{m}-03,GOOGLE *Spotify,-11.99\n".encode() for m in (10, 11, 12)))
+    app, sub, text = reach(house, b, "Spotify")
+    assert "with Google Play." in text
+
+
+def test_fees_and_yearly_plans_are_pointed_out(house, google):
+    notice(google, "Your receipt", "Canva $12.99. Annual plan, paid monthly.", 3, **PAID)
+    notice(google, "Your receipt", "Figma $12.99. No cancellation fee, ever. No annual commitment.", 3, "Figma <a@figma.com>", company="Figma", **PAID)
+    notice(google, "Your receipt", "Notion $96.00 for a year", 3, "Notion <a@notion.so>", company="Notion", kind="charge", amount="96.00", currency="USD", every_days=365)
+    b, app = scanned(house)
+    app, sub, text = reach(house, b)
+    assert "leaving early may cost a fee" in text
+    b.post(f"/sub/{sub['id']}/contact", contact="help@canva.com")
+    assert "leaving early may cost a fee" in b.post(f"/sub/{sub['id']}/route", route="gmail").text and "Approve and send" in b.text
+    assert "fee" not in re.sub(r"<[^>]+>", " ", reach(house, b, "Figma")[2]).lower()
+    assert "You pay once a year" in reach(house, b, "Notion")[2]
+
+
+def test_cancel_links_come_only_from_the_company(house, google):
+    from tollbane import billing
+    at = lambda company, domain, *links: billing.place({"domain": domain, "links": links}, company)
+    cancel = ("Cancel subscription", "https://www.canva.com/settings/billing")
+    assert at("Canva Pro", "mail.canva.com", ("Home", "https://canva.com"), ("Manage your plan", "https://canva.com/plan"), cancel) == ("link", cancel[1])
+    assert at("Canva", "canva.com", ("Manage subscription", "https://canva.com/s?token=abc")) == ("mail", "")          # a private code
+    assert at("Canva", "canva.com", ("Manage subscription", "https://canva.com/p/a8f3k29dk3l1")) == ("mail", "")
+    assert at("Canva", "canva.com", ("Manage subscription", "https://click.mailer.net/x")) == ("mail", "")
+    assert at("Canva", "stripe.com", ("Manage subscription", "https://billing.stripe.com/p/session")) == ("mail", "")
+    assert at("Canva", "canva-billing.com", cancel) is None and at("Canva", "", cancel) is None and at("Canva", "evil.com", cancel) is None
+    assert at("Canva", "canva.com", ("Unsubscribe", "https://canva.com/news"), ("View your design", "https://canva.com/d")) is None
+
+
+def test_the_cancel_link_is_offered(house, google):
+    link = '<p><a href="https://www.canva.com/settings/billing">Manage your subscription</a></p>'
+    notice(google, "Your receipt", "Canva $12.99", 3, html=link, **PAID)
+    notice(google, "Your receipt", "Figma $12.99", 3, "Figma <a@figma.com>", html='<a href="https://figma.com/x?key=SECRET99">Cancel plan</a>', company="Figma", **PAID)
+    b, app = scanned(house)
+    app, sub, text = reach(house, b)
+    assert 'href="https://www.canva.com/settings/billing"' in text and "Their own page" in text and text.count("canva.com/settings/billing") == 2     # the button and its label, nowhere else
+    text = reach(house, b, "Figma")[2]
+    assert "mail.google.com/mail/?authuser=ada%40gmail.com#all/m1" in text and "SECRET99" not in text + b.get("/export").text
+
+
+def test_the_same_in_the_chat(house, google):
+    b = sign_in(house, ADA)
+    notice(google, "Your receipt from Apple", "Canva. Monthly $12.99", 3, "Apple <no_reply@email.apple.com>", **PAID)
+    with_google(house, b)
+    app = house.app(ADA)
+    finish_scan(house, app)
+    app.bot.save_profile("Ada Obi", "ada@gmail.com")
+    house.tap(ADA, "cancel:1")
+    m = house.telegram.sent[-1]
+    assert "Apple takes the payments for Canva" in m["text"] and [x["text"] for x in m["buttons"]] == ["✅ I've cancelled it", "It's not through Apple"]
+    house.tap(ADA, "direct:1")
+    assert "How does" in house.telegram.sent[-1]["text"] or "Here's how to reach" in house.telegram.sent[-1]["text"]
+
+
+def test_links_in_plain_emails_are_read_cleanly(house, google):
+    notice(google, "Your receipt", 'Canva $12.99. Manage your plan: "https://www.canva.com/plans".', 3, **PAID)
+    b, app = scanned(house)
+    assert app.store.one("SELECT value FROM clues WHERE kind='place'")["value"] == "https://www.canva.com/plans"
+    from tollbane import billing
+    assert not billing._plain('https://canva.com/plan"', "canva.com") and billing._plain("https://canva.com/my-plan", "canva.com")
+
+
+def test_a_longer_company_name_is_the_same_company(house, google, clock):
+    notice(google, "Your receipt", "Anthropic PBC $21.50", 24, "Anthropic <a@anthropic.com>", company="Anthropic PBC", kind="charge", amount="21.50", currency="USD", every_days=30)
+    notice(google, "Renewal", "Your Anthropic plan renews on January 3, 2027.", 20, "Anthropic <a@anthropic.com>", company="Anthropic", kind="upcoming", date="2027-01-03")
+    b, app = scanned(house)
+    from tollbane import spots
+    assert spots.visible(app.store) == []
+    app.store.run("UPDATE spotted SET company_key='anthropicpbc'")                     # as an older version saved it
+    app.store.put("looks_for", 3)
+    app.bot.scanner.start(background=False)
+    assert [r["company_key"] for r in app.store.all("SELECT * FROM spotted")] == ["anthropic"] and spots.visible(app.store) == []
+    assert app.store.one("SELECT count(*) n FROM reminders")["n"] == 1

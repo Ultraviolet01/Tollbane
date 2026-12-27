@@ -7,7 +7,7 @@ import shutil
 from datetime import date, timedelta
 from html import escape as e
 
-from . import checker, evidence, leaks, lock, reader, spots
+from . import billing, checker, evidence, leaks, lock, reader, spots
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -183,7 +183,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste, "other": self._other}.get(kind)
+                  "paste": self._paste, "other": self._other, "direct": self._direct}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -210,11 +210,19 @@ class Bot:
         self.store.log("choice", "cancel", sub["company"], sub["id"])
         if not self.store.get("profile"):
             return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Your Name, you@example.com</code>")
+        store = billing.only(self.store, sub)
+        if store:
+            name, page, steps = billing.STORES[store]
+            note = billing.warning(self.store, sub)
+            return self.say(f"💳 <b>{name} takes the payments for {e(sub['company'])}</b>, so only {name} can stop them. An email to {e(sub['company'])} won't work.\n\n{steps}\n{page}" + (f"\n\n⚠️ {e(note)}" if note else ""),
+                            [[b("✅ I've cancelled it", f"self:{sub['id']}")], [b(f"It's not through {name}", f"direct:{sub['id']}")]])
         known = self.company(sub)
         if not known and self.services.ai:
             self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
             known = self.look_up(sub)
         by_hand = [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]
+        for tip in self.tips(sub):
+            self.say(tip)
         if not known:
             return self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?\n"
                             + ("I looked, but their own site didn't show me a contact I can trust." if self.services.ai
@@ -226,6 +234,20 @@ class Bot:
         routes = [b(label, f"route:{sub['id']}:{k}") for k, label in self.routes() if known["email" if k in ("own", "gmail") else k]]
         self.say(f"Here's how to reach <b>{e(sub['company'])}</b>:\n" + "\n".join(lines),
                  ([routes] if routes else []) + [by_hand, [b("✏️ Use a different contact", f"other:{sub['id']}")]])
+
+    def tips(self, sub):
+        """What to know before asking: fees, PayPal, and where the company itself says to cancel."""
+        note, page = billing.warning(self.store, sub), billing.where(self.store, sub, self.services.gmail.address if self.services.gmail else "")
+        if note:
+            yield f"⚠️ {e(note)}"
+        if billing.who(self.store, sub) == "paypal":
+            yield f"💳 PayPal takes these payments. Ask {e(sub['company'])} to cancel first, then stop the automatic payment too: {billing.STORES['paypal'][1]}"
+        if page:
+            yield (f"🔗 {e(sub['company'])} says you can do it here: {e(page[0])}" if page[1] else f"🔗 Their email of {page[2]} has a link for managing it. Open that email: {e(page[0])}")
+
+    def _direct(self, sub):
+        billing.not_store(self.store, sub)
+        self._cancel(sub)
 
     def routes(self):
         """The ways to ask that work right now, best first."""
@@ -281,6 +303,10 @@ class Bot:
 
     def draft(self, sub, action, route, to):
         """Writes the exact request and asks the lock for an approval. Nothing is sent."""
+        store = billing.only(self.store, sub)
+        if store:
+            name = billing.STORES[store][0]
+            raise lock.Locked(f"{name} takes the payments for {sub['company']}, so only {name} can stop them. Nothing was sent.")
         who = self.store.get("profile")
         payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": who["email"],
                    "cents": sub["cents"], "currency": sub["currency"]}
@@ -324,7 +350,7 @@ class Bot:
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
         self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{'Follow up with' if action == 'followup' else 'Cancel'} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
-                 "One yes covers only this. I can't accept fees, pauses or offers.", rows)
+                 + (f"⚠️ {e(billing.warning(self.store, sub))}\n\n" if billing.warning(self.store, sub) else "") + "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
     def _decide(self, kind, approval_id, nonce, mid):
         if kind == "no":
@@ -366,7 +392,9 @@ class Bot:
 
     def _by_hand(self, sub):
         self.by_hand(sub)
-        known = self.company(sub)
+        known, store = self.company(sub), billing.only(self.store, sub)
+        if store:
+            return self._ask("proof", sub["id"], f"Good. {billing.STORES[store][0]} usually confirms by email. Send me a <b>screenshot</b> of the confirmation, or <b>paste</b> it here.")
         link = f"\nTheir cancel page: {e(known['cancel_url'])}" if known and known["cancel_url"] else ""
         self._ask("proof", sub["id"], f"Cancel <b>{e(sub['company'])}</b> on its website, in its app, or in your App Store or Google Play subscriptions.{link}\n\n"
                   "Then send me a <b>screenshot</b> of the confirmation page, or <b>paste</b> the confirmation email here.")

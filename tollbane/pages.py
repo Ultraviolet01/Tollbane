@@ -299,7 +299,20 @@ def account(token, profile, next_url, name):
 <button class="btn big full">Save</button></form>'''
 
 
-def reach(sub, known, token, practice, searched, routes, connect=False):
+def careful(note):
+    return f'<p class="note row g12">{icon("alert", 21)}<span class="fill">{e(note)}</span></p>' if note else ""
+
+
+def store(sub, shop, note, token):
+    """Apple, Google Play or Amazon takes the money, so nobody else can stop it."""
+    i, name, (who, page, steps) = sub["id"], e(sub["company"]), shop
+    return f'''{back()}<div class="col g16">{two(f"Cancel {name}", f"<em>with {who}.</em>")}<p class="p p17">{who} takes the payments for this one, so only {who} can stop them. An email to {name} won’t work.</p></div>{careful(note)}
+<ol class="col g12"><li class="item gold">{tint("globe", True)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">1. Cancel it with {who}</h2><p>{steps}</p></div>{link(f"Open {who}", page, attrs='target="_blank" rel="noopener noreferrer"')}</li>
+<li class="item">{tint("check")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">2. Show Tollbane</h2><p>{who} usually confirms by email. Paste it, and it’s kept as your proof.</p></div>{press("I’ve cancelled it", f"/sub/{i}/self", token, "white")}</li></ol>
+<div>{press(f"It’s not through {who}", f"/sub/{i}/direct", token, "text", busy="Looking up…")}</div>'''
+
+
+def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -324,6 +337,13 @@ def reach(sub, known, token, practice, searched, routes, connect=False):
     seen = f'From {e(known["url"].split("//")[-1][:60])}. ' if web and known.get("url") else ""
     offer = (f'<li class="item gold">{tint("mail", True)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Send from your Gmail</h2><p>One tap after you approve</p>'
              f'<p class="s">Companies trust the email on your account</p></div>{link("Connect", f"/google?next=/sub/{i}/reach")}</li>') if connect and known.get("email") else ""
+    if place:
+        theirs, called, when = place
+        offer += (f'<li class="item">{tint("globe" if called else "mail")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">{"Their own page" if called else "Their own link"}</h2>'
+                  + (f'<p class="any">{e(called)}</p><p class="s">From their email of {day(when)}. Often the fastest way</p>' if called else f'<p>Their email of {day(when)} has a link to manage or cancel it</p><p class="s">Opens the email in your Gmail</p>')
+                  + f'</div>{link("Open page" if called else "Open email", theirs, "white", attrs='target="_blank" rel="noopener noreferrer"')}</li>')
+    after = (f'<li class="item">{tint("lock")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Then stop it in PayPal too</h2><p>{paypal[2]}</p><p class="s">PayPal takes these payments. Ask {name} to cancel first</p></div>'
+             + link("Open PayPal", paypal[1], "white", attrs='target="_blank" rel="noopener noreferrer"') + "</li>") if paypal else ""
     items = (offer + option("mail", "gmail", "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
              + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
@@ -331,9 +351,9 @@ def reach(sub, known, token, practice, searched, routes, connect=False):
              + option("phone", "phone", "By phone", known.get("phone"), "It says it’s an AI and that the call is recorded", False)
              + f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">I’ll do it myself</h2>'
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
-             + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>')
+             + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>' + after)
     check = f'<strong>Is this your {name}?</strong> Other companies may share the name. ' if web else ""
-    return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div><ul class="col g12">{items}</ul>
+    return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div>{careful(note)}<ul class="col g12">{items}</ul>
 <details class="note"{"" if practice or known.get("email") else " open"}><summary style="cursor:pointer">{check}<u>{"Use a different contact" if practice or known.get("email") else "Add their support email"}</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
 <label class="field" style="flex:1 1 260px"><span class="sr">Email address, or phone number starting with +</span><input name="contact" required maxlength="200" placeholder="Email, or phone starting with +"></label><button class="btn">Use this</button></form></details>'''
 
@@ -352,7 +372,7 @@ def own_email(sub, a, p, token):
 <p class="s" style="padding-top:10px">Step 2, after you press send</p>{press("I’ve sent it", f"/approve/{a['id']}", token, "white big full", "check", nonce=a["nonce"], answer="yes")}{press("Not now", f"/approve/{a['id']}", token, "text full", nonce=a["nonce"], answer="no")}</div></div>'''
 
 
-def approve(sub, a, payload, token, cfg):
+def approve(sub, a, payload, token, cfg, note=""):
     if payload["route"] == "own":
         return own_email(sub, a, payload, token)
     i, name, warn = sub["id"], e(sub["company"]), ""
@@ -371,7 +391,7 @@ def approve(sub, a, payload, token, cfg):
 
 It hangs up after {cfg.max_call_seconds // 60} minutes. If nobody answers, it tries up to {cfg.max_call_attempts} times.</div></div>'''
         covers = "This one call, to this number. No fees, pauses or offers."
-    return f'''{back("How to reach them", f"/sub/{i}/reach")}{two(first, second)}{warn}<div class="split"><div>{what}</div><div class="col g12">
+    return f'''{back("How to reach them", f"/sub/{i}/reach")}{two(first, second)}{warn}{careful(note)}<div class="split"><div>{what}</div><div class="col g12">
 {press(act, f"/approve/{a['id']}", token, "big full", "check", nonce=a["nonce"], answer="yes")}{press("No, don’t send" if payload["route"] != "phone" else "No, don’t call", f"/approve/{a['id']}", token, "white big full", nonce=a["nonce"], answer="no")}
 {press("I’ll do it myself", f"/sub/{i}/self", token, "text full")}<div class="band col g8"><h2 class="h3">What your yes covers</h2><p class="p p17">{covers}</p></div></div></div>'''
 
@@ -393,8 +413,11 @@ def paste_box(sub, token, label="Paste what they wrote"):
 <button class="btn">Check it</button><p class="s">For a screenshot, send it to the bot in Telegram.</p></form>'''
 
 
-def waiting(sub, known, token, note, inbox=""):
+def waiting(sub, known, token, note, inbox="", shop=None):
     name, i = e(sub["company"]), sub["id"]
+    if sub["route"] == "self" and shop:
+        return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting for you")}{two(f"Cancel {name}", f"<em>with {shop[0]}.</em>")}<p class="p p17">{shop[2]} Then show Tollbane what they said.</p>{link(f"Open {shop[0]}", shop[1], "big", "globe", attrs='target="_blank" rel="noopener noreferrer"')}</div>
+{paste_box(sub, token)}'''
     if sub["route"] == "self":
         page = (known["cancel_url"] if known else "") or ""
         go = link("Open their cancel page", page, "big", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else ""
@@ -571,7 +594,7 @@ def message(first, second, text, button="Go home", href="/"):
 
 def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
-<li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt”, “subscription” and “trial”. It keeps the company, price and date of your subscriptions, trials and plans, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
+<li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt”, “subscription” and “trial”. It keeps the company, price and date of your subscriptions, trials and plans, not the emails. It also notes who takes the payment, whether an email mentions a fee, and where the company says to cancel. A link with a private code in it isn’t saved.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
 <li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>
 <li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
