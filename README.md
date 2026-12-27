@@ -17,7 +17,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 2. It finds repeat charges, trials about to charge you, trials that became paid, price rises, double charges, and charges after cancelling.
 3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you. If Apple, Google Play or Amazon takes the payments, it sends you there instead of emailing the wrong company. It warns you when leaving may cost a fee, and shows the company's own cancel link if an email has one.
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
-5. It emails or phones the company. **Stop** works until the email leaves, and during a call.
+5. It emails the company. It can also phone it, if you add a number that can call out to Vapi. Without one, it helps you make the call from your own phone: what to say, what to refuse, and a place to keep the result. **Stop** works until the email leaves, and during a call.
 6. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
 7. You get an evidence pack, and the owner's is copied to Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
 

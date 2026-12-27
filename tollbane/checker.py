@@ -132,11 +132,17 @@ def address(sender):
     return m[1].lower() if m else ""
 
 
+# Anybody can have an address here.
+ANYONE = set("gmail.com googlemail.com yahoo.com yahoo.co.uk ymail.com outlook.com hotmail.com hotmail.co.uk live.com msn.com icloud.com me.com mac.com aol.com proton.me protonmail.com gmx.com gmx.net zoho.com mail.com yandex.com".split())
+
+
 def same_company(sender, contact):
     """A reply only counts if it comes from the domain we wrote to."""
     m = re.search(r"@([\w.-]+)>?\s*$", sender.strip())
     want = contact.rsplit("@", 1)[-1].lower().strip()
     got = m[1].lower() if m else ""
+    if want in ANYONE:                                    # there, the same domain says nothing
+        return address(sender) == address(contact)
     return bool(want) and (got == want or got.endswith("." + want))
 
 

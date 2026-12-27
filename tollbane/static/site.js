@@ -49,7 +49,7 @@ if (ring) {
 
 // A button is pressed once, and says what it is doing if that takes a while.
 document.addEventListener("submit", (ev) => {
-  const form = ev.target, b = $("button", form);
+  const form = ev.target, b = $("button:not([type=button])", form);
   if (form.dataset.upload || !b) return;
   if (form.dataset.sent) return ev.preventDefault();
   form.dataset.sent = 1;
@@ -57,6 +57,42 @@ document.addEventListener("submit", (ev) => {
   b.setAttribute("aria-disabled", "true");
 });
 window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
+
+// Saying how a call went, instead of typing it.
+const mic = $("[data-mic]");
+if (mic && navigator.mediaDevices && window.MediaRecorder) {
+  const button = $("button", mic), label = $("span", button), note = $("p", mic), box = $("textarea", mic.closest("form"));
+  let rec, stop;
+  mic.hidden = false;
+  button.addEventListener("click", async () => {
+    if (rec) return rec.stop();
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { note.textContent = "The microphone isn’t allowed. Please type it instead."; return; }
+    const parts = [];
+    rec = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+    rec.addEventListener("dataavailable", (ev) => parts.push(ev.data));
+    rec.addEventListener("stop", async () => {
+      clearTimeout(stop);
+      stream.getTracks().forEach((t) => t.stop());
+      label.textContent = "Listening back…";
+      button.disabled = true;
+      let answer = {};
+      try {
+        const r = await fetch("/listen", { method: "POST", body: new Blob(parts, { type: rec.mimeType }), headers: { "X-Token": mic.dataset.token } });
+        answer = await r.json();
+      } catch { answer.error = "It didn’t arrive. Please try again, or type it."; }
+      if (answer.text) box.value = `${box.value} ${answer.text}`.trim().slice(0, 2000);
+      note.textContent = answer.text ? "Please check the words above before you save." : answer.error || "Something went wrong. Please type it instead.";
+      label.textContent = "Say it instead";
+      button.disabled = false;
+      rec = null;
+    });
+    rec.start();
+    label.textContent = "Stop";
+    note.textContent = "Listening. Say what they told you.";
+    stop = setTimeout(() => rec && rec.state === "recording" && rec.stop(), 60000);
+  });
+}
 
 // Sending a statement.
 const drop = $("[data-upload]");

@@ -6,7 +6,7 @@ from urllib.parse import quote as percent
 
 import segno
 
-from . import asks, checker, leaks
+from . import asks, checker, leaks, ownphone
 from .leaks import money, yearly
 
 ICONS = {
@@ -358,6 +358,7 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
                       seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
              + option("phone", "phone", "By phone", known.get("phone"), "It says it’s an AI and that the call is recorded", False)
+             + f'<li class="item">{tint("phone")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Call them yourself</h2><p>Tollbane shows you what to say</p><p class="s">From your own phone. It’s marked “Confirmed by you”</p></div>{link("Get ready", f"/sub/{i}/call", "white")}</li>'
              + f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">I’ll do it myself</h2>'
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
              + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>' + after)
@@ -365,6 +366,34 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
     return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div>{f'<p class="band row g12 p17">{icon("history", 21)}<span class="fill">{e(about)}</span></p>' if about else ""}{careful(note)}<ul class="col g12">{items}</ul>
 <details class="note"{"" if practice or known.get("email") else " open"}><summary style="cursor:pointer">{check}<u>{"Use a different contact" if practice or known.get("email") else "Add their support email"}</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
 <label class="field" style="flex:1 1 260px"><span class="sr">Email address, or phone number starting with +</span><input name="contact" required maxlength="200" placeholder="Email, or phone starting with +"></label><button class="btn">Use this</button></form></details>'''
+
+
+def call_them(sub, known, who, token, about="", note="", form=None, problem="", mic=False):
+    """Everything a person needs in front of them while they make the call, and where to say how it went."""
+    i, name, known, form = sub["id"], e(sub["company"]), dict(known) if known else {}, form or {}
+    number = known.get("phone") or ""
+    where = "From their own website." if known.get("added_by") == "web" else "The number you added."
+    page = known.get("cancel_url") or ""
+    look = (f'<p class="p p17">Tollbane doesn’t know their number and won’t guess one. Look on their own website, the back of your card or an old bill.</p>'
+            + (link("Open their website", page, "white", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else ""))
+    dial = (f'<p class="p p17">{where} Your phone company may charge you, most of all for another country.</p>{link(f"Call {e(number)}", f"tel:{e(number)}", "big", "phone")}' if number else
+            f'''{look}<form class="wrapf g12" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}"><input type="hidden" name="next" value="call">
+<label class="field" style="flex:1 1 240px"><span class="sr">Their phone number, starting with +</span><input name="contact" type="tel" required maxlength="40" placeholder="Their number, like +15555550100"></label><button class="btn white">Save it</button></form>''')
+    facts = "".join(f"<dt>{k}</dt><dd>{e(v)}</dd>" for k, v in (("Name", who["name"]), ("Email", who["email"]), ("Price", leaks.price(sub) if sub["cents"] else ""), ("Last paid", day(sub["last_charge"], True) if sub["cents"] else "")) if v)
+    says = "".join(f'<li class="col g8" style="padding:16px 0"><strong>“{e(a)}”</strong><span class="p p17">{e(b)}</span></li>' for a, b in ownphone.ANSWERS)
+    asks_ = "".join(f"<li>{e(x)}</li>" for x in ownphone.BEFORE)
+    pick = "".join(f'<label class="row g12 pick"><input type="radio" name="how" value="{k}" required{" checked" if form.get("how") == k else ""}><span>{e(label)}</span></label>' for k, (label, _) in ownphone.OUTCOMES.items())
+    speak = f'<div class="col g8" data-mic data-token="{token}" hidden><button type="button" class="btn white"><span>Say it instead</span></button><p class="s" role="status">Up to a minute. You can fix the words before saving. The recording isn’t kept.</p></div>' if mic else ""
+    return f'''{back("How to reach them", f"/sub/{i}/reach")}<div class="col g16">{two(f"Call {name}", "<em>yourself.</em>")}<p class="p p17">You make the call from your own phone. Tollbane shows you what to say, then keeps the result.</p></div>
+{f'<p class="band row g12 p17">{icon("history", 21)}<span class="fill">{e(about)}</span></p>' if about else ""}{careful(note)}<section class="card pad"><h2 class="h3">1. Call them</h2>{dial}</section>
+<section class="card" style="overflow:hidden"><div class="pad col g12"><h2 class="h3">2. Say this first</h2><blockquote class="p17">“{e(ownphone.opening(sub["company"], who["name"], who["email"]))}”</blockquote></div><dl class="mailto" style="margin:0;border-top:1px solid var(--line);border-bottom:0">{facts}</dl></section>
+<section class="card pad"><h2 class="h3">3. If they say…</h2><ul class="lines">{says}</ul></section>
+<section class="card pad"><h2 class="h3">4. Before you hang up, ask</h2><ul class="prose" style="display:block;list-style:disc;padding-left:22px">{asks_}</ul></section>
+<form class="card pad" method="post" action="/sub/{i}/call"><input type="hidden" name="token" value="{token}"><h2 class="h3">5. How did it go?</h2>{f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""}
+<fieldset class="col g8"><legend class="sr">How the call went</legend>{pick}</fieldset>
+<label class="field"><span>What did they say?</span><textarea name="words" maxlength="2000" placeholder="For example: Sam said it ends on 31 January and I won’t be charged again">{e(form.get("words", ""))}</textarea></label>{speak}
+<label class="field"><span>Reference number, if they gave one</span><input name="reference" maxlength="40" autocomplete="off" value="{e(form.get("reference", ""))}"></label>
+<button class="btn big full">Save it</button><p class="s">Tollbane didn’t hear the call, so it’s marked “Confirmed by you”. Never write a password, a code or a full card number.</p></form>'''
 
 
 def own_email(sub, a, p, token):
@@ -429,6 +458,7 @@ def needs(sub, items, known, token, words="", problem=""):
     page = known.get("cancel_url") or ""
     reach = ((link("Open their website", page, "white", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else "")
              + (link(f"Call {e(known['phone'])}", f"tel:{e(known['phone'])}", "white", "phone") if known.get("phone") else ""))
+    reach += link("Help me call them", f"/sub/{i}/call", "white", "phone")
     ready = "" if {"details", "question"} & set(kinds) else next((asks.READY[k] for k in kinds if k in asks.READY), "")
     only_them = set(kinds) <= {"secret", "owner", "page"}
     write = f'''<form class="card pad" method="post" action="/sub/{i}/answer"><input type="hidden" name="token" value="{token}">{f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""}
@@ -452,7 +482,7 @@ def waiting(sub, known, token, note, inbox="", shop=None):
     if inbox:
         note += f" If they reply only to you, forward it to {inbox}."
     return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting")}{two(f"Waiting for {name}.", "<em>Sent isn’t cancelled.</em>")}
-<p class="p p17">{e(note)}{" You’ll get a message in Telegram when they answer." if inbox or sub["route"] not in ("own", "gmail") else ""}</p></div>{paste_box(sub, token, "Did they reply to you instead? Paste it here")}
+<p class="p p17">{e(note)}{" You’ll get a message in Telegram when they answer." if inbox or sub["route"] not in ("own", "gmail", "called") else ""}</p></div>{paste_box(sub, token, "Did they reply to you instead? Paste it here")}
 <div>{press("Ask again in writing", f"/sub/{i}/followup", token, "white", "mail")}</div>'''
 
 
@@ -568,7 +598,7 @@ def kept(sub, watch, token):
 # history and connections -----------------------------------------------------------------------------
 
 STEPS = {"weekly scan": "Changed the weekly scan", "statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
-         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "they need something": "They need something from you", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
+         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "you called them": "You called them yourself", "they need something": "They need something from you", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
          "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
          "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
          "signed in on the website": "You signed in here", "tollbane started": "Tollbane started", "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder"}
@@ -668,7 +698,7 @@ def privacy(practice, gmail):
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
-<h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note also goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
+<h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
 <li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
@@ -722,7 +752,7 @@ def landing(signed_in, bot_url, practice, closed, google=False):
 {faq("Can it do anything without asking me?", "No. The approval lock is ordinary code. The AI can’t approve, send or cancel anything, and fees or offers can’t be approved at all.")}
 {faq("Do I have to connect my bank?", "No. You send a statement as a CSV or PDF. Tollbane never asks for a bank login.")}
 {faq("What does it do in my Gmail?", "It reads receipts to find what you pay for, reads company replies to your requests, and sends an email only after you approve it. It can’t change or delete anything, and you can disconnect it at any time." if google else "Nothing yet. Soon you can connect Gmail so it can find receipts for you, and send a request from your own address after you approve it.")}
-{faq("What if a company only takes calls?", "It can call for you. It says it’s an AI and that the call is recorded, then asks for a cancellation and a reference number.")}
+{faq("What if a company only takes calls?", "You call from your own phone, and Tollbane tells you what to say, what to refuse and what to ask for. Then it keeps the result with everything else.")}
 {faq("How do I leave Tollbane?", "One button in Settings. No call, no survey, no offers.")}</div></div></section>
 <section class="end"><div class="wrap col mid g30">{two("Stop paying for things", "you <em>don’t use.</em>", "xl", "h2")}<p class="lead">{"No password. No bank login. Just connect your Gmail." if google else "No password. No bank login. Just your Telegram."}</p>{cta}</div></section></main>
 <footer class="footer"><div class="wrap wrapf" style="gap:8px 28px;align-items:center;justify-content:space-between"><div class="wrapf row g16"><a class="logo" href="/">{tick(21)}tollbane</a><span class="p">Built by Ultraviolet</span></div>

@@ -7,7 +7,7 @@ import shutil
 from datetime import date, timedelta
 from html import escape as e
 
-from . import asks, billing, checker, evidence, leaks, lock, reader, spots, voice
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, reader, spots, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -178,8 +178,10 @@ class Bot:
         self.store.log("voice note heard", "ok" if text else "nothing")
         if not text:
             return self.say("🎙 I couldn't hear any words in that. Please try again, or type it.")
-        want, names = voice.understand(text, list(known))
         self.say(f"🎙 I heard: “{e(text[:300])}”")
+        if (self.store.get("pending") or {}).get("kind") == "called":
+            return self._text(text)                       # they are telling us how their call went
+        want, names = voice.understand(text, list(known))
         found = [x for n in names for x in known[n]]
         subs = {s["company_key"] for kind, s in found if kind == "sub"}
         found = [(kind, s) for kind, s in found if kind == "sub" or s["company_key"] not in subs]       # not the same one twice
@@ -235,7 +237,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer}.get(kind)
+                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer, "ring": self._ring, "rang": self._rang}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -272,7 +274,7 @@ class Bot:
         if not known and self.services.ai:
             self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
             known = self.look_up(sub)
-        by_hand = [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]
+        by_hand = [b("🌐 Website, app or I'll do it", f"self:{sub['id']}"), b("📞 I'll call them", f"ring:{sub['id']}")]
         for tip in self.tips(sub):
             self.say(tip)
         if not known:
@@ -494,6 +496,45 @@ class Bot:
         asks.close(self.store, sub["id"])
         self.store.log("owner cancels by hand", "waiting", sub["company"], sub["id"])
 
+    def called(self, sub, kind, words="", reference=""):
+        """The owner phoned the company themselves and says how it went."""
+        words, reference = words.strip(), " ".join(reference.split()).upper()
+        if kind not in ownphone.OUTCOMES or sub["status"] == "cancelled":
+            raise lock.Locked("Please pick how the call went.")
+        if len(words) > 2000 or len(reference) > 40:
+            raise lock.Locked("That is a bit long. Please keep it to 2,000 letters, and 40 for the reference number.")
+        if asks.unsafe(words) or asks.unsafe(reference):
+            raise lock.Locked("Please don't write a password, a code or a full card number here. Nothing was saved.")
+        self.store.log("you called them", kind, "", sub["id"])
+        if kind == "nobody":
+            return
+        kept, verdict, wants = ownphone.outcome(kind, words, reference)
+        self.store.run("UPDATE approvals SET status='replaced' WHERE sub_id=? AND status='pending'", sub["id"])
+        self.store.run("UPDATE subscriptions SET route='called', requested_at=coalesce(requested_at,?) WHERE id=?", self.store.now(), sub["id"])
+        self.worker.save_proof(sub["id"], None, "called", "own-call", "On the phone, written down by you", kept, verdict)
+        asks.close(self.store, sub["id"])
+        asks.save(self.store, sub["id"], self.store.one("SELECT max(id) i FROM proof WHERE sub_id=?", sub["id"])["i"], wants)
+        self.worker.settle(sub["id"], verdict, "user")
+
+    def _ring(self, sub):
+        """What to say, and then how it went."""
+        known, who = self.company(sub), self.store.get("profile")
+        if not who:
+            return self._cancel(sub)
+        number = known["phone"] if known and known["phone"] else ""
+        self.say(f"📞 <b>Call {e(sub['company'])} yourself</b>\n" + (f"Number: <code>{e(number)}</code>" if number else "I don't know their number. Look on their website, your card or an old bill.")
+                 + f"\n\n<b>Say:</b> “{e(ownphone.opening(sub['company'], who['name'], who['email']))}”\n\n" + "\n".join(f"<b>If:</b> “{e(a)}”\n<b>Say:</b> {e(x)}" for a, x in ownphone.ANSWERS)
+                 + "\n\n<b>Before you hang up, ask:</b>\n" + "\n".join(f"• {e(x)}" for x in ownphone.BEFORE) + "\n\nHow did it go?",
+                 [[b(label, f"rang:{sub['id']}:{k}")] for k, (label, _) in ownphone.OUTCOMES.items()])
+
+    def _rang(self, sub, kind=""):
+        if kind == "nobody":
+            self.called(sub, kind)
+            return self.say("Okay. Try again later, or pick another way.", [[b("📞 Show me what to say", f"ring:{sub['id']}")], [b("Another way", f"cancel:{sub['id']}")]])
+        if kind in ownphone.OUTCOMES:
+            self.store.put("pending", {"kind": "called", "sub": sub["id"], "how": kind})
+            self.say("Type or <b>say</b> what they told you, with the reference number if they gave one. Or send “-” if there's nothing to add.\n<b>Never</b> send a password, a code or a full card number.")
+
     def _by_hand(self, sub):
         self.by_hand(sub)
         known, store = self.company(sub), billing.only(self.store, sub)
@@ -547,6 +588,14 @@ class Bot:
         if kind == "proof" and sub:
             self.store.put("pending", {})
             return self.take_reply(sub, text)
+        if kind == "called" and sub:
+            words = "" if text.strip() in ("-", "–", "—") else text
+            try:
+                self.called(sub, pending["how"], words, checker.find_reference(words))
+            except lock.Locked as err:
+                return self.say(f"⚠️ {e(str(err))}")
+            self.store.put("pending", {})
+            return
         if kind == "answer" and sub:
             try:
                 a, payload = self.answer(sub, text)

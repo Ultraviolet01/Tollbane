@@ -121,3 +121,9 @@ def test_no_second_look_is_not_proof_and_says_why():
             return None
     v = judge_email("Your membership has been cancelled. Your reference is FG48213.", "a@fitgym.com", "help@fitgym.com", Away())
     assert v.status == NOT_PROVEN and "isn't available right now" in v.reason
+
+
+def test_a_public_mail_address_must_match_whole():
+    from tollbane.checker import same_company
+    assert same_company("Gym <My.Gym@gmail.com>", "my.gym@gmail.com") and not same_company("Eve <eve@gmail.com>", "my.gym@gmail.com")
+    assert same_company("Help <help@mail.fitgym.com>", "support@fitgym.com") and not same_company("Eve <eve@fitgym.com.evil.example>", "support@fitgym.com")

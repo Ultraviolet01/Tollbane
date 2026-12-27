@@ -9,7 +9,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import asks, billing, checker, evidence, leaks, lock, pages, reader, spots
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, reader, spots
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -20,7 +20,8 @@ FILES = {p.name: p.read_bytes() for p in STATIC.iterdir()}
 TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2", "jpg": "image/jpeg", "txt": "text/plain; charset=utf-8"}
 VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
 SESSION, SIGNIN, GOOGLE = "__Host-tollbane", "__Host-signin", "__Host-google"
-MAX_FILE, MAX_FORM = 15_000_000, 200_000
+MAX_FILE, MAX_FORM, MAX_VOICE = 15_000_000, 200_000, 2_000_000
+RAW = ("statement", "listen")                            # these send a file, not a form
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'; "
                                "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -57,7 +58,7 @@ def missing():
 
 
 def limit(path):
-    return MAX_FILE if path == "/statement" else MAX_FORM
+    return MAX_FILE if path == "/statement" else MAX_VOICE if path == "/listen" else MAX_FORM
 
 
 def respond(house, method, target, headers, body=b""):
@@ -92,7 +93,7 @@ def respond(house, method, target, headers, body=b""):
     if not person:
         if method == "GET" and Room.finds(path):
             return go("/login")
-        return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if path == "/statement" else go("/login")
+        return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if path in ("/statement", "/listen") else go("/login")
     return Room(house, person, session).respond(method, path, query, headers, body)
 
 
@@ -174,11 +175,11 @@ class Room:
 
     ROUTES = [(m, re.compile(p + r"\Z"), n) for m, p, n in (
         ("GET", "/start", "begin"), ("GET", "/home", "home"), ("GET", "/add", "add"), ("GET", "/found", "found"), ("GET", "/account", "account"),
-        ("POST", "/account", "save_account"), ("POST", "/statement", "statement"),
+        ("POST", "/account", "save_account"), ("POST", "/statement", "statement"), ("POST", "/listen", "listen"),
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
-        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
+        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
@@ -203,14 +204,14 @@ class Room:
                 continue
             self.query, self.headers, self.body = query, headers, body
             if method == "POST":
-                if name != "statement":
+                if name not in RAW:
                     self.form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True).items()}
-                given = headers.get("X-Token", "") if name == "statement" else self.form.get("token", "")
+                given = headers.get("X-Token", "") if name in RAW else self.form.get("token", "")
                 if not hmac.compare_digest(given.encode(), self.token.encode()):
-                    return data({"error": "This page is out of date. Please reload it."}, 403) if name == "statement" else self.page(
+                    return data({"error": "This page is out of date. Please reload it."}, 403) if name in RAW else self.page(
                         "Try again", pages.message("That page was", "out of date.", "Nothing was changed. Please go back and try again.", "Go home", "/home"), 403)
             if name not in self.OPEN and self.house.google.ready and not self.bot.services.gmail.address:
-                return data({"error": "Please connect Gmail first."}, 409) if name == "statement" else go("/connect")
+                return data({"error": "Please connect Gmail first."}, 409) if name in RAW else go("/connect")
             args = [int(x) for x in found.groups()]
             with self.me.turn:                            # one thing at a time, shared with the chat and the worker
                 try:
@@ -593,7 +594,41 @@ class Room:
             self.bot.remember(sub, "phone", number)
         else:
             return self.reach(sub, "Please give one email address, or a phone number starting with + and the country code.", 400)
-        return go(f"/sub/{sub['id']}/reach")
+        return go(f"/sub/{sub['id']}/{'call' if self.form.get('next') == 'call' else 'reach'}")
+
+    # calling them from their own phone
+
+    def call(self, sub, problem="", code=200):
+        if sub["status"] == "cancelled" or self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        if not self.store.get("profile"):
+            return go(f"/account?next=/sub/{sub['id']}/call")
+        body = pages.call_them(sub, self.bot.company(sub), self.store.get("profile"), self.token, self.bot.about(sub), billing.warning(self.store, sub), self.form, problem, bool(self.bot.services.listen))
+        return self.inside("Overview", "Call " + sub["company"], body, 800, code=code)
+
+    def called(self, sub):
+        if sub["status"] == "cancelled" or self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        try:
+            self.bot.called(sub, self.form.get("how", ""), self.form.get("words", ""), self.form.get("reference", ""))
+        except lock.Locked as err:                        # what they typed must not be lost
+            return self.call(sub, str(err), 400)
+        return go(f"/sub/{sub['id']}" + ("/reach" if self.form["how"] == "nobody" else ""))
+
+    def listen(self):
+        """Turns what they say into words they can check before saving. The recording isn't kept."""
+        ears, kind = self.bot.services.listen, self.headers.get("Content-Type", "").split(";")[0]
+        if not ears or not re.fullmatch(r"(?:audio|video)/(?:webm|ogg|mp4|mpeg|wav|aac|x-m4a)", kind) or not self.body:
+            return data({"error": "That recording can’t be used. Please type it instead."}, 400)
+        if not self.bot.may_listen():
+            return data({"error": "You’ve used all your recordings for today. Please type it instead."}, 429)
+        try:
+            text = ears.hear(self.body, kind, [])
+        except ServiceError as err:
+            self.store.log("service problem", "error", str(err))
+            return data({"error": "Tollbane couldn’t listen just now. Please type it instead."}, 502)
+        self.store.log("voice note heard", "ok" if text else "nothing")
+        return data({"text": text[:2000]} if text else {"error": "Tollbane couldn’t hear any words. Please try again, or type it."}, 200 if text else 400)
 
     def followup(self, sub):
         if sub["status"] not in ("not_proven", "waiting"):

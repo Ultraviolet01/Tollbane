@@ -107,6 +107,10 @@ form{margin:0}
 .call{width:100%;display:flex;flex-direction:column;gap:18px}
 .call audio{width:100%}
 .verdict{display:flex;gap:8px;align-items:center}
+fieldset{border:0;margin:0;padding:0}
+.pick{min-height:48px;padding:10px 16px;border:1px solid var(--line);border-radius:14px;cursor:pointer;background:#fff}
+.pick:has(:checked){border-color:#f0cf4a;background:var(--tint)}
+.pick input{width:20px;height:20px;margin:0;flex:none;accent-color:#8a6a00}
 .whole summary{cursor:pointer;font-weight:500;padding:10px 0}
 .whole pre,.letter{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:17px;line-height:1.6;margin:0}
 .ring{position:relative;width:260px;height:260px}
