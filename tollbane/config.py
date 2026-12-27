@@ -13,6 +13,7 @@ class Config:
     # "practice" never contacts a real company. Going live is a deliberate choice.
     mode: str = field(default_factory=lambda: _env("TOLLBANE_MODE", "practice"))
     owner_id: int = field(default_factory=lambda: int(_env("TOLLBANE_OWNER_ID", "0") or 0))
+    chat_id: int = -1              # their Telegram chat. -1: the same as owner_id. 0: no Telegram connected
     currency: str = field(default_factory=lambda: _env("TOLLBANE_CURRENCY", "USD"))
     date_order: str = field(default_factory=lambda: _env("TOLLBANE_DATE_ORDER", "DMY"))
 
@@ -44,8 +45,8 @@ class Config:
     # The website. "closed" means only the owner can sign in; "open" lets anyone with Telegram join.
     signups: str = field(default_factory=lambda: _env("TOLLBANE_SIGNUPS", "closed"))
     max_people: int = 50
-    guest_ai: int = 15             # times a guest can use AI in a day
-    guests_ai: int = 200           # times all guests together can
+    guest_ai: int = 60             # times a guest can use AI in a day
+    guests_ai: int = 600           # times all guests together can
 
     may_send: bool = True          # may real emails leave from Tollbane's own address? Never for guests.
     daily_requests: int = 10       # real emails and calls Tollbane itself sends in a day
@@ -55,6 +56,10 @@ class Config:
     max_call_seconds: int = 300
     max_call_attempts: int = 3     # first try plus two retries
     nudge_days: int = 3
+
+    @property
+    def chat(self):
+        return self.owner_id if self.chat_id == -1 else self.chat_id
 
     @property
     def practice(self):

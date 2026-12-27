@@ -1,8 +1,11 @@
 """Who may use the website, and who is signed in. Kept apart from everyone's charges and history.
 
-There are no passwords. The browser gets a secret, and a code made from that secret goes to
-Telegram. The person then taps the number their browser shows, so a sign-in link that somebody
-else sent them is no use on its own.
+There are no passwords. People sign in with Google, which also connects their Gmail, or with
+Telegram. Either can be changed later without losing the account.
+
+For Telegram the browser gets a secret, and a code made from that secret goes to the chat. The
+person then taps the number their browser shows, so a sign-in link that somebody else sent them
+is no use on its own.
 """
 import hashlib
 import secrets
@@ -13,14 +16,17 @@ from datetime import datetime, timedelta, timezone
 from .db import iso
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL,
+  telegram_id INTEGER, email TEXT NOT NULL DEFAULT '', google_id TEXT);
 CREATE TABLE IF NOT EXISTS signins(
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, number INTEGER NOT NULL, state TEXT NOT NULL,
-  person_id INTEGER, name TEXT, username TEXT, expires_at TEXT NOT NULL);
+  person_id INTEGER, name TEXT, username TEXT, expires_at TEXT NOT NULL, link_to INTEGER);
+CREATE TABLE IF NOT EXISTS google_starts(
+  state_hash TEXT PRIMARY KEY, verifier TEXT NOT NULL, person_id INTEGER, next TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, person_id INTEGER NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ai_use(day TEXT NOT NULL, person_id INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(day, person_id));
 """
-SIGNIN_MINUTES, SESSION_DAYS, MAX_WAITING = 10, 30, 500
+SIGNIN_MINUTES, GOOGLE_MINUTES, SESSION_DAYS, MAX_WAITING = 10, 15, 30, 500
 
 
 def _hash(text):
@@ -43,6 +49,18 @@ class Accounts:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        self._add("people", telegram_id="INTEGER", email="TEXT NOT NULL DEFAULT ''", google_id="TEXT")   # made by an older version
+        self._add("signins", link_to="INTEGER")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_telegram ON people(telegram_id)")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_google ON people(google_id)")
+
+    def _add(self, table, **columns):
+        have = {c["name"] for c in self.conn.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in have:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                if name == "telegram_id":
+                    self.conn.execute("UPDATE people SET telegram_id=id")
 
     def _run(self, sql, *args):
         with self.lock:
@@ -64,23 +82,52 @@ class Accounts:
         with self.lock:
             return [r["id"] for r in self.conn.execute("SELECT id FROM people")]
 
-    def join(self, person_id, name, username):
-        self._run("INSERT INTO people VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, username=excluded.username",
-                  person_id, name[:80], username[:40], self._now())
+    def by_telegram(self, telegram_id):
+        return self._one("SELECT * FROM people WHERE telegram_id=?", telegram_id)
+
+    def by_google(self, google_id):
+        return self._one("SELECT * FROM people WHERE google_id=?", google_id)
+
+    def join(self, telegram_id, name, username):
+        """Someone came in through Telegram. Their Telegram ID is also their number here."""
+        self._run("INSERT INTO people(id,name,username,joined_at,telegram_id) VALUES(?,?,?,?,?) "
+                  "ON CONFLICT(id) DO UPDATE SET name=excluded.name, username=excluded.username, telegram_id=excluded.telegram_id",
+                  telegram_id, name[:80], username[:40], self._now(), telegram_id)
+
+    def join_google(self, google_id, email, name):
+        """Someone came in through Google. Their number is negative, so it is never mistaken for a Telegram ID."""
+        person_id = -(secrets.randbelow(2 ** 50) + 1)
+        self._run("INSERT INTO people(id,name,username,joined_at,email,google_id) VALUES(?,?,'',?,?,?)", person_id, name[:80] or "You", self._now(), email, google_id)
+        return person_id
+
+    def set_google(self, person_id, google_id, email):
+        self._run("UPDATE people SET google_id=?, email=? WHERE id=?", google_id, email, person_id)
+
+    def set_telegram(self, person_id, telegram_id, username=""):
+        self._run("UPDATE people SET telegram_id=?, username=? WHERE id=?", telegram_id, username[:40], person_id)
+
+    def move(self, old, new):
+        """One person turned out to have two accounts: the Google sign-in and open browsers go to the one that stays."""
+        with self.lock:
+            row = self.person(old)
+            self._run("UPDATE people SET google_id=NULL WHERE id=?", old)
+            self.set_google(new, row["google_id"], row["email"])
+            self._run("UPDATE sessions SET person_id=? WHERE person_id=?", new, old)
+            self._run("DELETE FROM people WHERE id=?", old)
 
     def forget(self, person_id):
-        for table, column in (("people", "id"), ("sessions", "person_id"), ("signins", "person_id")):
+        for table, column in (("people", "id"), ("sessions", "person_id"), ("signins", "person_id"), ("signins", "link_to"), ("google_starts", "person_id")):
             self._run(f"DELETE FROM {table} WHERE {column}=?", person_id)
 
     # signing in ---------------------------------------------------------------
 
-    def new_signin(self):
-        """Returns the secret for the browser's cookie."""
+    def new_signin(self, link_to=None):
+        """Returns the secret for the browser's cookie. link_to is set when somebody already signed in adds their Telegram."""
         secret = secrets.token_urlsafe(32)
         with self.lock:
             self._run("DELETE FROM signins WHERE expires_at<=?", self._now())
             self._run("DELETE FROM signins WHERE id NOT IN (SELECT id FROM signins ORDER BY id DESC LIMIT ?)", MAX_WAITING - 1)
-            self._run("INSERT INTO signins(code,number,state,expires_at) VALUES(?,?,'new',?)", code_for(secret), 10 + secrets.randbelow(90),
+            self._run("INSERT INTO signins(code,number,state,link_to,expires_at) VALUES(?,?,'new',?,?)", code_for(secret), 10 + secrets.randbelow(90), link_to,
                       iso(self.clock() + timedelta(minutes=SIGNIN_MINUTES)))
         return secret
 
@@ -102,6 +149,16 @@ class Accounts:
     def refuse(self, code):
         self._run("UPDATE signins SET state='closed' WHERE code=? AND state='new'", code)
 
+    def by_code(self, code):
+        return self._one("SELECT * FROM signins WHERE code=?", code)
+
+    def set_owner(self, signin_id, person_id):
+        """This Telegram belongs to an account that was made with Google."""
+        self._run("UPDATE signins SET person_id=? WHERE id=?", person_id, signin_id)
+
+    def set_state(self, signin_id, state):
+        self._run("UPDATE signins SET state=? WHERE id=?", state, signin_id)
+
     def answer(self, signin_id, person_id, number):
         """Returns the sign-in if the right person tapped the right number. One try only."""
         with self.lock:
@@ -116,13 +173,35 @@ class Accounts:
         """Swaps an approved sign-in for a session. Works once."""
         with self.lock:
             row = self.signin(secret)
-            if not row or row["state"] != "ok":
+            if not row or row["state"] != "ok" or row["link_to"]:
                 return None
             self._run("DELETE FROM signins WHERE id=?", row["id"])
+        return self.open_session(row["person_id"])
+
+    def open_session(self, person_id):
+        session = secrets.token_urlsafe(32)
+        with self.lock:
             self._run("DELETE FROM sessions WHERE expires_at<=?", self._now())
-            session = secrets.token_urlsafe(32)
-            self._run("INSERT INTO sessions VALUES(?,?,?)", _hash(session), row["person_id"], iso(self.clock() + timedelta(days=SESSION_DAYS)))
+            self._run("INSERT INTO sessions VALUES(?,?,?)", _hash(session), person_id, iso(self.clock() + timedelta(days=SESSION_DAYS)))
         return session
+
+    # Google -------------------------------------------------------------------
+
+    def start_google(self, person_id=None, next_url=""):
+        """Returns (state, verifier). The state goes to Google and into this browser's cookie, and must come back in both."""
+        state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+        with self.lock:
+            self._run("DELETE FROM google_starts WHERE expires_at<=?", self._now())
+            self._run("DELETE FROM google_starts WHERE state_hash NOT IN (SELECT state_hash FROM google_starts ORDER BY expires_at DESC LIMIT ?)", MAX_WAITING - 1)
+            self._run("INSERT INTO google_starts VALUES(?,?,?,?,?)", _hash(state), verifier, person_id, next_url, iso(self.clock() + timedelta(minutes=GOOGLE_MINUTES)))
+        return state, verifier
+
+    def take_google(self, state):
+        """Works once."""
+        with self.lock:
+            row = self._one("SELECT * FROM google_starts WHERE state_hash=? AND expires_at>?", _hash(state), self._now())
+            self._run("DELETE FROM google_starts WHERE state_hash=?", _hash(state))
+        return row
 
     def who(self, session):
         if not session:

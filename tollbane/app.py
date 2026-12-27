@@ -23,7 +23,7 @@ from .db import Store
 from .services import AgentMail, ServiceError, Services, Telegram, call
 from .worker import Worker
 
-COMMANDS = {"subs": "Your subscriptions", "status": "Scoreboard", "history": "Everything I've done", "trial": "Warn me before a trial bills",
+COMMANDS = {"scan": "Scan my Gmail", "approvals": "Waiting for my yes", "subs": "Your subscriptions", "status": "Scoreboard", "history": "Everything I've done", "trial": "Warn me before a trial bills",
             "account": "Name and email on your accounts", "proof": "Get the evidence", "delete": "Erase everything", "help": "How this works"}
 
 
@@ -64,7 +64,7 @@ class Tollbane:
             self.bot.say("⚠️ Something went wrong on my side. I saved the details, and I won't repeat anything on my own.")
 
     def busy(self):
-        return self.worker.busy()
+        return self.worker.busy() or self.bot.scanner.busy
 
     def hold(self, seconds=60):
         """Returns when no job is running, or when the time is up."""
@@ -76,7 +76,7 @@ class Tollbane:
     def ticker(self):
         while True:
             self.tick()
-            if self.worker.busy():
+            if self.busy():
                 keep_awake(self.home)
             time.sleep(3)
 

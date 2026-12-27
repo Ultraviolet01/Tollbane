@@ -3,6 +3,8 @@
 The owner's keeps its old place on disk. Guests get practice mode unless both the owner's mode
 and TOLLBANE_GUESTS are live, and then they send every email from their own address.
 """
+import json
+import os
 import threading
 import time
 from dataclasses import replace
@@ -10,6 +12,7 @@ from html import escape
 
 from .accounts import Accounts
 from .ai import AIError
+from .gmail import Gmail, Google
 from .services import Mailroom, ServiceError
 
 
@@ -31,6 +34,10 @@ class Allowance:
         self._use()
         return self.ai.find_contact(company)
 
+    def read_receipts(self, emails):
+        self._use()
+        return self.ai.read_receipts(emails)
+
     def agrees_cancelled(self, text):
         return self.may() and self.ai.agrees_cancelled(text)
 
@@ -42,23 +49,34 @@ class House:
         self.base.mkdir(parents=True, exist_ok=True)
         self.base.chmod(0o700)
         self.accounts = Accounts(self.base / "site.db", clock)
-        self.owner = Tollbane(replace(cfg), telegram, clock, home=self)
+        self.google_file = self.base / "google.json"      # codes the owner pasted on /setup, if they are not in .env
+        if not cfg.google_client_id and self.google_file.exists():
+            cfg = replace(cfg, **json.loads(self.google_file.read_text()))
+        self.google = Google(cfg)
+        self.owner = Tollbane(replace(cfg, chat_id=self._chat(cfg.owner_id)), telegram, clock, home=self)
         self.cfg, self.telegram, self.ai = self.owner.cfg, self.owner.telegram, self.owner.bot.services.ai
+        self.google.cfg = self.cfg
         self.guests_practice = self.owner.cfg.practice or cfg.guests != "live"
         self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
         if self.mail:
             self.owner.bot.services.mail = self.mail      # everyone shares one inbox, and one look at it
-        self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.Lock(), False, ""
+        self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.RLock(), False, ""
         self.owner.bot.forget = lambda: self.accounts.forget(cfg.owner_id)
         self.held = threading.Event()
 
     # people -------------------------------------------------------------------
 
+    def _chat(self, person_id):
+        """The Telegram chat this person uses, or 0."""
+        row = self.accounts.person(person_id)
+        return (row["telegram_id"] or 0) if row else max(person_id, 0)
+
     def app(self, person_id):
         """The Tollbane that belongs to this person."""
         with self.lock:
             if person_id not in self.apps:
-                cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, mode="practice" if self.guests_practice else "live",
+                cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, chat_id=self._chat(person_id),
+                              mode="practice" if self.guests_practice else "live",
                               may_send=False, claude_url="", agentmail_url="", vapi_url="", box_upload_url="")      # the owner's accounts are not for guests
                 app = self.build(cfg, self.telegram, self.clock, home=self)
                 if self.mail and not self.guests_practice:
@@ -71,17 +89,100 @@ class House:
                     app.start()
             return self.apps[person_id]
 
-    def welcome(self, person_id):
-        """May this person have an account?"""
-        if not self.cfg.owner_id:
+    @property
+    def room_for_more(self):
+        return self.cfg.signups == "open" and len(self.accounts.everyone()) < self.cfg.max_people
+
+    def _who(self, telegram_id):
+        """The person who uses this Telegram, or None."""
+        row = self.accounts.by_telegram(telegram_id)
+        if row:
+            return row["id"]
+        return self.cfg.owner_id if telegram_id == self.cfg.owner_id and not self.accounts.person(self.cfg.owner_id) else None
+
+    # Google -------------------------------------------------------------------
+
+    def google_back(self, start, code, person):
+        """Google sent somebody back. Returns (person id or None, what happened)."""
+        got = self.google.exchange(code, start["verifier"])
+        if not got["id"] or not got["email"]:
+            return None, "failed"
+        if not got["allowed"]:
+            self.google.revoke(got["token"])              # they left a box unticked
+            return None, "boxes"
+        owner = self.accounts.by_google(got["id"])
+        if person:
+            if owner and owner["id"] != person["id"]:
+                return None, "taken"
+            person_id = person["id"]
+        elif owner:
+            person_id = owner["id"]
+        elif not self.room_for_more:
+            self.google.revoke(got["token"])
+            return None, "closed"
+        else:
+            person_id = None
+        old = self.app(person_id).store.get("gmail") if person_id else None
+        if not got["refresh"] and not (old and old["email"] == got["email"]):
+            return None, "again"                          # Google only gives the lasting permission when asked to
+        if person_id is None:
+            person_id = self.accounts.join_google(got["id"], got["email"], got["name"])
+        self.accounts.set_google(person_id, got["id"], got["email"])
+        app = self.app(person_id)
+        if got["refresh"]:
+            changed = not old or old["email"] != got["email"]
+            with app.turn:
+                if changed:
+                    app.bot.services.gmail.disconnect()   # tells Google to forget the old one
+                app.bot.services.gmail.connect(got["email"], got["refresh"])
+            if changed:
+                app.bot.scanner.start()                   # first look, straight away
+        return person_id, "ok"
+
+    def drop_telegram(self, person_id):
+        self.accounts.set_telegram(person_id, None)
+        self.app(person_id).cfg.chat_id = 0
+
+    def _link(self, person_id, telegram_id, username):
+        """Adds a Telegram to an account. Returns False if that Telegram has its own account with its own Gmail."""
+        other = self._who(telegram_id)
+        if other is None or other == person_id:
+            self.accounts.set_telegram(person_id, telegram_id, username)
+            self.app(person_id).cfg.chat_id = telegram_id
+            return True
+        row = self.accounts.person(other)
+        if row and row["google_id"]:
             return False
-        return (person_id == self.cfg.owner_id or bool(self.accounts.person(person_id))
-                or (self.cfg.signups == "open" and len(self.accounts.everyone()) < self.cfg.max_people))
+        # The Telegram account came first, so it stays, and this Google sign-in moves into it.
+        gone, stays = self.app(person_id), self.app(other)
+        if not row:
+            self.accounts.join(telegram_id, self.accounts.person(person_id)["name"], username)
+        with gone.turn:
+            kept = gone.store.get("gmail") or {}
+            gone.bot.services.gmail.disconnect(tell_google=False)
+            self.accounts.move(person_id, other)
+            gone.bot.forget = lambda: None
+            gone.bot.wipe()
+        if kept:
+            stays.bot.services.gmail.connect(kept["email"], kept["refresh"])
+            stays.bot.scanner.start()
+        return True
 
     def username(self):
         if not self._username:
             self._username = self.telegram.api("getMe")["username"]
         return self._username
+
+    def set_google(self, client_id, secret, site):
+        """Saves the codes for Google sign-in and Gmail, and switches both on."""
+        new = {"google_client_id": client_id, "google_client_secret": secret, "site_url": site}
+        with os.fdopen(os.open(self.google_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(new, f)
+        for cfg in [self.cfg, *(a.cfg for a in self.apps.values())]:
+            for name, value in new.items():
+                setattr(cfg, name, value)
+        for app in self.apps.values():
+            app.bot.services.gmail = Gmail(app.cfg, app.store)
 
     # messages from Telegram ---------------------------------------------------
 
@@ -97,31 +198,35 @@ class House:
                     return self._signin(sender, words[1])
                 if query and query.get("data", "").startswith("web:"):
                     return self._number(query, message, who)
-                if who != self.cfg.owner_id and not self.accounts.person(who):
+                person_id = self._who(who)
+                if person_id is None:
                     if words[:1] != ["/start"]:
                         return
-                    if not self.welcome(who):
+                    if self.accounts.person(who):         # they took this Telegram off their account
+                        return self.telegram.send(who, "This Telegram isn't connected. Sign in on the website and add it in Settings.")
+                    if not self.room_for_more:
                         return self.telegram.send(who, "👋 Tollbane isn't open to new people yet.")
                     self._join(sender)
+                    person_id = who
             except ServiceError:
                 return                                    # they can tap the link again
-            if who != self.cfg.owner_id:
-                return self.app(who).handle(update)
+            return self.app(person_id).handle(update)
         self.owner.handle(update)
 
     def _join(self, sender):
         self.accounts.join(sender["id"], str(sender.get("first_name") or "You"), str(sender.get("username") or ""))
 
     def _signin(self, sender, code):
-        who = sender["id"]
-        if not self.welcome(who):
+        who, asked = sender["id"], self.accounts.by_code(code)
+        if not (asked and asked["link_to"]) and self._who(who) is None and (self.accounts.person(who) or not self.room_for_more):
             self.accounts.refuse(code)
             return self.telegram.send(who, "👋 Tollbane isn't open to new people yet.")
         claimed = self.accounts.claim(code, who, str(sender.get("first_name") or "You"), str(sender.get("username") or ""))
         if not claimed:
             return self.telegram.send(who, "That sign-in link has expired or was already used. Open the website and try again.")
         row, numbers = claimed
-        self.telegram.send(who, "🔑 <b>Signing in to the Tollbane website?</b>\nTap the number your browser is showing.\n\n"
+        what = "Connecting this Telegram to a Tollbane account?" if row["link_to"] else "Signing in to the Tollbane website?"
+        self.telegram.send(who, f"🔑 <b>{what}</b>\nTap the number your browser is showing.\n\n"
                            "If you didn't open the website yourself, tap “It wasn't me”.",
                            [[{"text": str(n), "callback_data": f"web:{row['id']}:{n}"} for n in numbers],
                             [{"text": "It wasn't me", "callback_data": f"web:{row['id']}:0"}]])
@@ -133,11 +238,23 @@ class House:
             pass                                          # only clears the spinner
         signin, _, number = query["data"][4:].partition(":")
         row = self.accounts.answer(int(signin), who, int(number)) if signin.isdigit() and number.isdigit() else None
-        if row:
-            self.accounts.join(who, row["name"], row["username"])
-            self.app(who).store.log("signed in on the website")
-        self.telegram.edit(who, message["message_id"], f"✅ You're signed in, {escape(row['name'])}. Go back to your browser." if row
-                           else "✖️ Not signed in. If you were trying to, open the website and start again.")
+        text = "✖️ Not signed in. If you were trying to, open the website and start again."
+        if row and row["link_to"]:
+            if self.accounts.person(row["link_to"]) and self._link(row["link_to"], who, row["username"]):
+                text = "✅ This Telegram is connected. I'll ask for your yes and send your proof here."
+            else:
+                self.accounts.set_state(row["id"], "taken")
+                text = "✖️ This Telegram already has its own Tollbane account with its own Gmail, so I didn't change anything."
+        elif row:
+            person_id = self._who(who)
+            if person_id is None or person_id == who:
+                self.accounts.join(who, row["name"], row["username"])
+                person_id = who
+            else:
+                self.accounts.set_owner(row["id"], person_id)
+            self.app(person_id).store.log("signed in on the website")
+            text = f"✅ You're signed in, {escape(row['name'])}. Go back to your browser."
+        self.telegram.edit(who, message["message_id"], text)
 
     # running ------------------------------------------------------------------
 

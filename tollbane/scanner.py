@@ -1,0 +1,157 @@
+"""Finds subscriptions in Gmail. AI reads the receipts, and plain code keeps only what it can see in the email itself."""
+import hashlib
+import re
+import threading
+from datetime import date, datetime, timedelta, timezone
+
+from . import leaks
+from .ai import AIError
+from .reader import SYMBOLS, company_of, parse_amount, parse_date
+from .services import ServiceError
+
+WORDS = "receipt invoice payment paid subscription renew renewal renews renewed trial billing billed membership charged".split()
+LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription"}'
+DAYS, MOST, BATCH, LETTERS = 400, 400, 20, 2500
+MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
+SAME = 4                                                  # days between a receipt and the same charge on a statement
+
+
+class Scanner:
+    def __init__(self, store, cfg, services, tell):
+        self.store, self.cfg, self.services, self.tell = store, cfg, services, tell
+        self.thread = None
+
+    @property
+    def busy(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    @property
+    def state(self):
+        now = self.store.get("scan") or {}
+        if now.get("state") == "running" and not self.busy:
+            now["state"] = "stopped"                      # Tollbane restarted in the middle
+        return now
+
+    def start(self, background=True):
+        """Returns False if there is nothing to scan with, or a scan is already running."""
+        if self.busy or not (self.services.gmail and self.services.gmail.address and self.services.ai):
+            return False
+        self._put(state="running", read=0, total=0, found=0, at=self.store.now(), note="")
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        if not background:
+            self.thread.join()
+        return True
+
+    def _put(self, **new):
+        self.store.put("scan", {**(self.store.get("scan") or {}), **new})
+
+    def _run(self):
+        try:
+            self._scan()
+        except (ServiceError, AIError) as err:
+            self.store.log("Gmail scan stopped", "error", str(err))
+            self._put(state="failed", note=str(err) if isinstance(err, ServiceError) else "Tollbane has used its AI allowance for today. Please try again tomorrow."
+                      if "limit" in str(err) else "The receipts couldn't be read. Please try again.")
+        except Exception as err:                          # a strange email must not end in silence
+            self.store.log("Gmail scan stopped", "error", type(err).__name__)
+            self._put(state="failed", note="Something went wrong while reading. Please try again.")
+
+    def _scan(self):
+        gmail = self.services.gmail
+        ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST)
+        seen = {r["id"] for r in self.store.all("SELECT id FROM mail_seen")}
+        ids = [i for i in ids if i not in seen]
+        self._put(total=len(ids))
+        batch, read, unread = [], [0], 0
+
+        def one_more():
+            read[0] += 1
+            if read[0] % 5 == 0:
+                self._put(read=read[0])
+        new = 0
+        for got in gmail.read_many(ids, one_more):
+            if isinstance(got, ServiceError):
+                unread += 1
+                if got.code in (0, 401, 403) and unread > 10:
+                    raise got                             # Gmail is not answering, so stop asking
+                continue
+            if not MONEY.search(got["subject"] + " " + got["text"]):
+                self._remember([got])
+                continue
+            batch.append(got)
+            if len(batch) == BATCH:
+                new += self._read(batch)
+                batch = []
+        if batch:
+            new += self._read(batch)
+        self._put(done_at=self.store.now())               # so a subscription with only old receipts counts as over
+        found = leaks.scan(self.store)
+        subs = len({f["sub_id"] for f in found})
+        self._put(state="done", read=len(ids), found=subs, note=f"{unread} emails couldn't be opened." if unread else "")
+        self.store.log("Gmail scanned", "ok", f"{len(ids)} emails checked, {new} charges found. Only company, price and date are kept.")
+        self.tell(found, len(ids))
+
+    def _read(self, batch):
+        said = self.services.ai.read_receipts([{"from": m["from"][:120], "subject": m["subject"][:200], "sent": _day(m).isoformat(), "text": m["text"][:LETTERS]} for m in batch])
+        new = 0
+        with self.store.tx():
+            for r in said:
+                m = batch[r["email"] - 1] if 1 <= r["email"] <= len(batch) else None
+                new += bool(m and self._keep(m, r))
+            self._remember(batch)
+        return new
+
+    def _remember(self, messages):
+        for m in messages:
+            self.store.run("INSERT OR IGNORE INTO mail_seen VALUES(?)", m["id"])
+
+    def _keep(self, m, r):
+        """Saves one receipt if the email itself shows the company and the price."""
+        text = f"{m['from']}\n{m['subject']}\n{m['text'][:LETTERS]}"
+        amount, currency = parse_amount(r["amount"]), r["currency"].upper()
+        if not amount or not amount[0] or not _shows_price(text, amount[0], currency):
+            return False
+        company, key = company_of(r["company"][:60])
+        if key == "unknown" or key not in re.sub(r"[^a-z0-9+]", "", text.lower()):
+            return False
+        day, cents = _day(m), amount[0]
+        if r["kind"] == "upcoming":
+            self._warn(company, r, day)
+            return False
+        period = min(leaks.NAMES, key=lambda d: abs(d - r["every_days"])) if r["every_days"] else 0
+        if not period or r["kind"] != "charge":
+            return False                                  # a one-off purchase is nobody's business
+        near = (key, currency, cents, (day - timedelta(days=SAME)).isoformat(), (day + timedelta(days=SAME)).isoformat())
+        if self.store.one("SELECT 1 FROM charges WHERE company_key=? AND currency=? AND cents=? AND date BETWEEN ? AND ?", *near):
+            return False                                  # the same payment, from a statement or a second email
+        print_ = hashlib.sha256(f"gmail|{m['id']}|{cents}|{currency}".encode()).hexdigest()
+        return self.store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES(?,?,?,?,?,?,?,'gmail',?)",
+                              day.isoformat(), key, company, "Receipt in Gmail", cents, currency, print_, period).rowcount
+
+    def _warn(self, company, r, sent):
+        """A trial or renewal that is about to be charged."""
+        due, today = parse_date(r["date"]), self.store.clock().date()
+        if not due or not today < due <= sent + timedelta(days=400):
+            return
+        text = f"{company} will charge you {r['amount']} {r['currency'].upper()} on {due.isoformat()}. Cancel before then if you don't want it."
+        if not self.store.one("SELECT 1 FROM reminders WHERE text=?", text):
+            self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(NULL,'trial',?,?)", max(today, due - timedelta(days=2)).isoformat(), text)
+            self.store.log("trial guard set", "ok", f"{company} {due.isoformat()}")
+
+
+def _day(m):
+    return datetime.fromtimestamp(m["at"], timezone.utc).date()
+
+
+def _shows_price(text, cents, currency):
+    """True if this exact price, in this currency, is printed in the email."""
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        return False
+    signs = [s for s, code in SYMBOLS.items() if code == currency] + (["$"] if currency in ("CAD", "AUD", "NZD", "SGD") else [])
+    for m in re.finditer(r"\d[\d,]*(?:\.\d{1,2})?", text):
+        value = parse_amount(m[0])
+        around = text[max(0, m.start() - 5):m.end() + 5]
+        if value and value[0] == cents and (currency in around.upper() or any(s in around for s in signs)):
+            return True
+    return False

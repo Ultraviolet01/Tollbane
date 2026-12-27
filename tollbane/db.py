@@ -15,7 +15,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS charges(
   id INTEGER PRIMARY KEY, date TEXT NOT NULL, company_key TEXT NOT NULL,
   company TEXT NOT NULL, raw TEXT NOT NULL, cents INTEGER NOT NULL,
-  currency TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE);
+  currency TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL DEFAULT 'statement', period INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS statements(
   id INTEGER PRIMARY KEY, start TEXT, end TEXT, rows INTEGER, skipped INTEGER, at TEXT);
 CREATE TABLE IF NOT EXISTS subscriptions(
@@ -82,8 +84,10 @@ class Store:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(SCHEMA)
-        if not any(c["name"] == "cancel_url" for c in self.conn.execute("PRAGMA table_info(companies)")):
-            self.conn.execute("ALTER TABLE companies ADD COLUMN cancel_url TEXT")   # made by an older version
+        for table, column, kind in (("companies", "cancel_url", "TEXT"), ("charges", "source", "TEXT NOT NULL DEFAULT 'statement'"),
+                                    ("charges", "period", "INTEGER NOT NULL DEFAULT 0")):       # made by an older version
+            if not any(c["name"] == column for c in self.conn.execute(f"PRAGMA table_info({table})")):
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
     def now(self):
         return iso(self.clock())

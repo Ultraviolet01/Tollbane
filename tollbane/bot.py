@@ -1,5 +1,6 @@
 """The Telegram side: alerts, choices, approvals, Stop and receipts. Only the owner is ever answered."""
 import hashlib
+import json
 import re
 import secrets
 import shutil
@@ -9,12 +10,13 @@ from html import escape as e
 from . import checker, evidence, leaks, lock, reader
 from .ai import AIError
 from .leaks import money
+from .scanner import Scanner
 from .services import ServiceError
 
 ICONS = {"after_cancel": "🚨", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
 HELP = ("<b>What I can do</b>\n"
         "📄 Send me a bank statement (CSV or PDF) and I'll look for leaks.\n\n"
-        "/subs  your subscriptions\n/status  the scoreboard\n/history  everything I've done\n"
+        "/scan  look through your Gmail for subscriptions\n/subs  your subscriptions\n/approvals  what is waiting for your yes\n/status  the scoreboard\n/history  everything I've done\n"
         "/trial <i>name date price</i>  warn me before a trial bills\n/account  the name and email companies know you by\n"
         "/proof <i>number</i>  get the evidence for one subscription\n/delete  erase everything\n\n"
         "I never cancel, send or call without your yes.")
@@ -35,23 +37,26 @@ class Bot:
     def __init__(self, store, cfg, telegram, services):
         self.store, self.cfg, self.tg, self.services = store, cfg, telegram, services
         self.worker = None                                # set by app.py
+        self.scanner = Scanner(store, cfg, services, self.scanned)
         self.forget = lambda: None                        # set by house.py: signs the owner out everywhere
 
     # sending ------------------------------------------------------------------
 
     def say(self, text, buttons=None):
+        if not self.cfg.chat:
+            return None                                   # no Telegram connected: the website shows it all
         while len(text) > 4000 and "\n" in text[:4000]:   # Telegram's limit is 4096
             cut = text.rfind("\n", 0, 4000)
             self.say(text[:cut])
             text = text[cut + 1:]
         try:
-            return self.tg.send(self.cfg.owner_id, text, buttons)
+            return self.tg.send(self.cfg.chat, text, buttons)
         except ServiceError as err:                       # Telegram being down must not stop the work
             self.store.log("telegram message failed", "error", str(err))
 
     def _edit(self, message_id, text, buttons=None):
         try:
-            self.tg.edit(self.cfg.owner_id, message_id, text, buttons)
+            self.tg.edit(self.cfg.chat, message_id, text, buttons)
         except ServiceError:
             self.say(text, buttons)
 
@@ -70,7 +75,7 @@ class Bot:
         if not message or not sender:
             return
         chat = message["chat"]
-        if sender != self.cfg.owner_id or chat.get("type") != "private":
+        if sender != self.cfg.chat or chat.get("type") != "private":
             self.store.log("stranger ignored", "blocked", f"user {sender}")
             if chat.get("type") == "private" and not query and not self.cfg.owner_id:
                 self.tg.send(chat["id"], f"Your Telegram ID is <code>{sender}</code>. Set TOLLBANE_OWNER_ID to it and restart me.")
@@ -114,7 +119,7 @@ class Bot:
         data = self.tg.download(doc["file_id"])
         st, found = self.take_statement(doc.get("file_name", ""), data)
         try:
-            self.tg.delete(self.cfg.owner_id, message["message_id"])
+            self.tg.delete(self.cfg.chat, message["message_id"])
             self.store.log("statement removed from chat")
             gone = "I didn't keep the file, and I removed it from this chat."
         except ServiceError:
@@ -272,7 +277,8 @@ class Bot:
                    "cents": sub["cents"], "currency": sub["currency"]}
         if route in ("email", "own", "gmail"):
             tag = "TB-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
-            inbox = self.cfg.agentmail_inbox if route in ("own", "gmail") and self.services.mail else ""
+            # With Gmail connected the reply is easy to find. Without it, a copy to Tollbane's own inbox is.
+            inbox = self.cfg.agentmail_inbox if route == "own" and self.services.mail and not (self.services.gmail and self.services.gmail.address) else ""
             payload |= {"tag": tag, **({"cc": inbox} if inbox else {}), **({"from": self.services.gmail.address} if route == "gmail" else {})}
             follow = action == "followup"
             payload["subject"] = (f"Written confirmation needed: {sub['company']} cancellation [{tag}]" if follow
@@ -288,8 +294,11 @@ class Bot:
         return lock.propose(self.store, self.cfg, sub["id"], action, payload), payload
 
     def _propose(self, sub, action, route, to):
-        a, payload = self.draft(sub, action, route, to)
-        price = money(sub["cents"], sub["currency"])
+        self._card(*self.draft(sub, action, route, to), sub)
+
+    def _card(self, a, payload, sub):
+        """Shows the exact request with its Approve button."""
+        action, route, to, price = a["action"], payload["route"], payload["to"], money(sub["cents"], sub["currency"])
         if route == "own":
             copy = f"\n<b>Cc:</b> <code>{e(payload['cc'])}</code>" if payload.get("cc") else ""
             return self.say(f"✉️ <b>Send this from {e(payload['email'])}</b>\nCompanies trust the email that's on your account. Tap each part to copy it.\n\n"
@@ -387,7 +396,7 @@ class Bot:
         if text.startswith("/"):
             self.store.put("pending", {})
             command, _, rest = text[1:].partition(" ")
-            action = {"start": self._start, "help": lambda r: self.say(HELP), "subs": self._subs, "status": self._status, "history": self._history,
+            action = {"start": self._start, "help": lambda r: self.say(HELP), "subs": self._subs, "status": self._status, "history": self._history, "scan": self._scan, "approvals": self._approvals,
                       "trial": self._trial, "account": self._account, "proof": self._proof, "delete": self._delete}.get(command.split("@")[0].lower())
             return action(rest.strip()) if action else self.say(HELP)
         pending = self.store.get("pending") or {}
@@ -448,10 +457,31 @@ class Bot:
     def _account(self, _):
         self._ask("profile", None, "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
 
+    def _scan(self, _):
+        gmail = self.services.gmail
+        if not gmail or not gmail.address:
+            return self.say("Your Gmail isn't connected yet. " + (f"Connect it on the website: {e(self.cfg.site_url)}/settings" if gmail else "Send me a bank statement instead."))
+        if self.scanner.start():
+            return self.say("🔎 Looking through your Gmail for subscriptions, trials and price rises. I'll tell you when I'm done.")
+        self.say("I'm already looking. I'll tell you when I'm done." if self.scanner.busy else "I can't scan right now. Please try again later.")
+
+    def scanned(self, found, emails):
+        """Called when a Gmail scan ends."""
+        self.say(f"✅ I checked {emails} email{'s' if emails != 1 else ''} in your Gmail. I keep only the company, price and date.")
+        self._report(found)
+
+    def _approvals(self, _):
+        rows = self.store.all("SELECT * FROM approvals WHERE status='pending' AND expires_at>? ORDER BY id", self.store.now())
+        if not rows:
+            return self.say("Nothing is waiting for your yes.")
+        for a in rows:
+            sub, p = self.store.sub(a["sub_id"]), json.loads(a["payload"])
+            self._card(a, p, sub) if a["action"] != "dispute" else self._dispute(sub)
+
     def _subs(self, _):
         subs = self.store.all("SELECT * FROM subscriptions ORDER BY status, company")
         if not subs:
-            return self.say("I don't know any subscriptions yet. Send me a bank statement.")
+            return self.say("I don't know any subscriptions yet. Use /scan to look in your Gmail, or send me a bank statement.")
         lines = []
         for s in subs:
             state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
@@ -527,6 +557,8 @@ class Bot:
         if job["route"] in ("own", "gmail"):
             if job["route"] == "gmail" and job["message_id"]:
                 self._edit(job["message_id"], f"✉️ Email sent to <b>{self._name(job)}</b> from your Gmail.\n<b>Sent doesn't mean cancelled yet.</b>")
+            if self.services.gmail and self.services.gmail.address:
+                return None if job["route"] == "gmail" and job["message_id"] else self.say(f"👀 I'm watching your Gmail for an answer from <b>{self._name(job)}</b>.")
             inbox = self.services.mail and self.cfg.agentmail_inbox
             return self.say(f"👀 I'm waiting for <b>{self._name(job)}</b> to answer.\n" + (f"If they reply only to you, forward it to <code>{e(inbox)}</code>, or paste it here." if inbox
                             else "When they reply, paste it here and I'll check it."), [[b("Paste their reply", f"paste:{job['sub_id']}")]])
@@ -565,9 +597,11 @@ class Bot:
                  [[b("✉️ Ask for written proof", f"follow:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]])
 
     def evidence(self, sub, name, content, boxed):
+        if not self.cfg.chat:
+            return
         where = {True: "\nA copy is in your Box.", False: "\n⚠️ The Box copy failed. I still have mine.", None: ""}[boxed]
         try:
-            self.tg.document(self.cfg.owner_id, name, content, f"📁 Evidence for <b>{e(sub['company'])}</b>. Open receipt.html first.{where}")
+            self.tg.document(self.cfg.chat, name, content, f"📁 Evidence for <b>{e(sub['company'])}</b>. Open receipt.html first.{where}")
         except ServiceError as err:
             self.store.log("evidence not delivered", "error", str(err), sub["id"])
             self.say("⚠️ I couldn't send the evidence file here. It's saved. Use /proof to try again.")

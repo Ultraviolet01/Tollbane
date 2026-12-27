@@ -281,14 +281,14 @@ class Services:
 
     def __init__(self, cfg, store, ai=None):
         self.ai = ai
-        self.gmail = None
+        self.gmail = None                                 # reading works in practice mode too; sending is refused by the lock
+        if cfg.google_client_id and cfg.site_url:
+            from .gmail import Gmail
+            self.gmail = Gmail(cfg, store)
         self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
         if cfg.practice:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()
         else:
-            if cfg.google_client_id and cfg.site_url:
-                from .gmail import Gmail
-                self.gmail = Gmail(cfg, store)
             self.mail = AgentMail(cfg.agentmail_url, cfg.agentmail_inbox) if cfg.agentmail_url and cfg.agentmail_inbox else None
             self.phone = Vapi(cfg.vapi_url, cfg.vapi_phone_id, cfg.max_call_seconds) if cfg.vapi_url and cfg.vapi_phone_id else None
             self.ears = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None

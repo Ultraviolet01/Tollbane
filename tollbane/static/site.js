@@ -24,8 +24,15 @@ function watch(url, changed) {
   timer = setTimeout(ask, 2000);
 }
 const waiting = $("[data-wait]"), live = $("[data-watch]");
-if (waiting) watch("/login/state", ({ state }) => state !== waiting.dataset.wait && (location.replace("/login"), true));
-if (live) watch(live.dataset.watch, ({ mark }) => mark !== live.dataset.mark && (location.reload(), true));
+if (waiting) watch("/login/state", ({ state }) => state !== waiting.dataset.wait && (location.replace(waiting.dataset.back || "/login"), true));
+if (live) watch(live.dataset.watch, ({ mark, read, total }) => {
+  if (total && "progress" in live.dataset) {
+    $("[data-count]", live).textContent = `${read} of ${total}`;
+    $(".meter i", live).style.width = `${Math.max(4, 100 * read / total)}%`;
+    $(".meter", live).setAttribute("aria-valuenow", Math.round(100 * read / total));
+  }
+  return mark !== live.dataset.mark && (location.reload(), true);
+});
 
 // The countdown before anything is sent.
 const ring = $("[data-left]");

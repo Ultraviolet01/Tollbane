@@ -13,7 +13,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 ## What it does
 
-1. You send a bank statement (CSV or PDF) in Telegram or on the website. It is read in memory and not stored.
+1. You sign in with Google and it looks through your Gmail for receipts. It keeps only the company, price and date. You can add a bank statement (CSV or PDF), which is read in memory and not stored.
 2. It finds repeat charges, trials that became paid, price rises, double charges, and charges after cancelling.
 3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you.
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
@@ -25,26 +25,30 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 It runs in the same program as the bot, so both show the same thing and use the same approval lock.
 
-- **Signing in:** there are no passwords. You open a link in Telegram and tap the number your browser shows, which also connects your Telegram.
-- **Who can sign in:** only you, until you set `TOLLBANE_SIGNUPS=open`. Then anyone with Telegram can join, up to 50 people.
+- **Signing in:** with Google, which also connects Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
+- **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
+- **The first scan** starts by itself. After that use "Scan Gmail" on the website or `/scan` in Telegram.
+- **Overview, Approvals and Settings** are in the sidebar. Approvals shows what is waiting for you, approved and rejected.
+- **Who can sign in:** only you, until you set `TOLLBANE_SIGNUPS=open`. Then anyone can join, up to 50 people.
 - **Guests:** each has a separate database, approvals and history. They get practice mode until you set both `TOLLBANE_MODE` and `TOLLBANE_GUESTS` to `live`, and have a daily limit on AI use.
-- **Leaving:** "Erase everything" deletes an account straight away.
+- **Leaving:** "Erase everything" deletes an account straight away and cancels the Gmail permission.
 
 ## Real requests
 
 In live mode the owner of the account sends the email, because companies trust the address on the account and often refuse any other.
 
-1. With Gmail connected, you approve the exact email and Tollbane sends it from your Gmail. You have 15 seconds to press Stop. Without Gmail, it opens the email in your own email app and you press send.
-2. With an AgentMail inbox set up, that inbox is in Cc. Tollbane sees what you sent, and any reply sent to everyone.
-3. If the company replies only to you, forward it to the inbox or paste it. That is marked "Confirmed by you".
-4. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
+1. You approve the exact email and Tollbane sends it from your Gmail. You have 15 seconds to press Stop. You can also open it in your own email app and press send yourself.
+2. It looks in your Gmail for the company's answer. Only an answer from the company's own address counts.
+3. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
 
-The Gmail permission is send-only (`gmail.send`): Tollbane can't read, change or delete your mail. To switch it on:
+Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. To switch Google on:
 
 1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
-2. Set up the consent screen as **External**, with the scopes `openid`, `email` and `gmail.send`. Use `/privacy` on your site as the privacy policy.
+2. Set up the consent screen as **External**. Use `/privacy` on your site as the privacy policy.
 3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
-4. Put `TOLLBANE_SITE`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env` and restart.
+4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
+
+While the Google app is in testing, only people on its test list can use it, up to 100. Opening it to everyone needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
 
 Only the owner can also let Tollbane write from its own address or phone. Guests never can.
 
@@ -84,7 +88,8 @@ To run on your own computer instead: set the same values and use `python -m toll
 
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
 - It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
-- It can't read your email, so it only sees new charges when you send a statement.
+- It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
+- To find subscriptions, the text of receipts is sent to Anthropic. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
 - To look up how to cancel, the company's name is sent to Anthropic, which searches the web.

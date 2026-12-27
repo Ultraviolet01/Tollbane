@@ -20,7 +20,7 @@ SAMPLE = Path(__file__).parent.parent / "samples" / "statement.csv"
 FILES = {p.name: p.read_bytes() for p in STATIC.iterdir()}
 TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2", "jpg": "image/jpeg", "txt": "text/plain; charset=utf-8"}
 VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
-SESSION, SIGNIN = "__Host-tollbane", "__Host-signin"
+SESSION, SIGNIN, GOOGLE = "__Host-tollbane", "__Host-signin", "__Host-google"
 MAX_FILE, MAX_FORM = 15_000_000, 200_000
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; "
@@ -78,9 +78,13 @@ def respond(house, method, target, headers, body=b""):
         if path == "/":
             return front(house, person, headers.get("Host", ""))
         if path == "/privacy":
-            return page("Your data | Tollbane", pages.privacy(house.guests_practice, bool(house.cfg.google_client_id)))
+            return page("Your data | Tollbane", pages.privacy(house.guests_practice, house.google.ready))
         if path == "/login":
-            return login(house, person, cookie(SIGNIN), "again" in query)
+            return login(house, person, cookie(SIGNIN), query)
+        if path == "/google":
+            return google(house, person, query.get("next", ""))
+        if path == "/gmail/back":
+            return google_back(house, person, cookie(GOOGLE), query)
         if path == "/login/state":
             row = house.accounts.signin(cookie(SIGNIN))
             return data({"state": row["state"] if row else "gone"})
@@ -93,23 +97,60 @@ def respond(house, method, target, headers, body=b""):
     return Room(house, person, session).respond(method, path, query, headers, body)
 
 
+def address(house, host):
+    """This website's own address. Behind Fly.io the Host header is Fly's, so the setting comes first."""
+    return house.cfg.site_url.rstrip("/") or ("https://" + host if re.fullmatch(r"[\w.-]+", host) else "")
+
+
 def front(house, person, host):
     try:
         bot = "https://t.me/" + house.username()
     except ServiceError:
         bot = "https://telegram.org"
     head = ""
-    if re.fullmatch(r"[\w.-]+(:\d+)?", host) and "preview.jpg" in FILES:
+    site = address(house, host)
+    if site and "preview.jpg" in FILES:
         head = (f'<meta property="og:title" content="Tollbane. Cancel for good."><meta property="og:description" content="{ABOUT}">'
-                f'<meta property="og:image" content="https://{host}/static/preview.jpg"><meta name="twitter:card" content="summary_large_image">')
+                f'<meta property="og:image" content="{pages.e(site)}/static/preview.jpg"><meta name="twitter:card" content="summary_large_image">')
     return page("Tollbane. Cancel for good. Get it in writing.", pages.landing(bool(person), bot, house.guests_practice, house.cfg.signups != "open",
-                                                                                  bool(house.cfg.google_client_id) and not house.guests_practice), head=head)
+                                                                                  house.google.ready), head=head)
 
 
-def login(house, person, secret, again):
+def google(house, person, next_url="", prompt="select_account"):
+    """Off to Google to sign in, or to connect or change the Gmail of someone already signed in."""
+    if not house.google.ready:
+        return go("/login")
+    state, verifier = house.accounts.start_google(person["id"] if person else None, Room._next({"next": next_url}))
+    return go(house.google.address(state, verifier, prompt)).cookie(GOOGLE, state, 900)
+
+
+def google_back(house, person, state, query):
+    start = house.accounts.take_google(state) if state and hmac.compare_digest(state.encode(), query.get("state", "").encode()) else None
+    if start and start["person_id"] != (person["id"] if person else None):
+        start = None                                      # they signed in or out in the meantime
+    who, how = None, "failed"
+    if start and query.get("code"):
+        try:
+            who, how = house.google_back(start, query["code"], person)
+        except ServiceError as err:
+            print(f"Google sign-in: {err}")
+    if how == "again":
+        return google(house, person, start["next"], "consent")
+    if how != "ok":
+        return page("Not connected | Tollbane", pages.google_problem(how, bool(person)), 400).cookie(GOOGLE, "", 0)
+    reply = go(start["next"] or ("/settings" if person and person["google_id"] else "/start")).cookie(GOOGLE, "", 0)
+    return reply if person else reply.cookie(SESSION, house.accounts.open_session(who), SESSION_DAYS * 86400)
+
+
+def login(house, person, secret, query):
     if person:
         return go("/home")
+    again = "again" in query
     row = None if again else house.accounts.signin(secret)
+    if row and row["link_to"]:
+        row = None
+    if house.google.ready and "with" not in query and not again and (not row or row["state"] == "new"):
+        return page("Sign in | Tollbane", pages.choose(house.cfg.signups != "open", house.guests_practice))
     if row and row["state"] == "ok":
         session = house.accounts.finish(secret)
         if session:
@@ -139,8 +180,12 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
-        ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/export", "export"),
-        ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/gmail/connect", "gmail_connect"), ("GET", "/gmail/back", "gmail_back"), ("POST", "/gmail/disconnect", "gmail_disconnect"), ("POST", "/logout", "logout"))]
+        ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
+        ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("GET", "/export", "export"),
+        ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"),  ("POST", "/logout", "logout"))]
+
+    # What still works before Gmail is connected.
+    OPEN = {"connect", "logout", "erase", "wipe", "export", "setup", "save_setup"}
 
     def __init__(self, house, person, session):
         self.house, self.person, self.session, self.token = house, person, session, form_token(session)
@@ -165,6 +210,8 @@ class Room:
                 if not hmac.compare_digest(given.encode(), self.token.encode()):
                     return data({"error": "This page is out of date. Please reload it."}, 403) if name == "statement" else self.page(
                         "Try again", pages.message("That page was", "out of date.", "Nothing was changed. Please go back and try again.", "Go home", "/home"), 403)
+            if name not in self.OPEN and self.house.google.ready and not self.bot.services.gmail.address:
+                return data({"error": "Please connect Gmail first."}, 409) if name == "statement" else go("/connect")
             args = [int(x) for x in found.groups()]
             with self.me.turn:                            # one thing at a time, shared with the chat and the worker
                 try:
@@ -186,22 +233,56 @@ class Room:
         return page(title + " | Tollbane", body, code)
 
     def inside(self, here, title, body, width=860, notice="", code=200):
-        return self.page(title, pages.app(here, self.person, self.cfg.practice, body, width, notice), code)
+        return self.page(title, pages.app(here, self.person, self.cfg.practice, body, width, notice, self._waiting(), self._can_scan() and self.token), code)
 
     # getting started ----------------------------------------------------------
 
     def begin(self):
-        return go("/home" if self.store.one("SELECT 1 FROM statements") else "/add")
+        if self.bot.scanner.busy:
+            return go("/scan")
+        if self.store.one("SELECT 1 FROM charges"):
+            return go("/home")
+        return go("/scan" if self._can_scan() else "/add")
+
+    def _can_scan(self):
+        gmail = self.bot.services.gmail
+        return bool(gmail and gmail.address and self.bot.services.ai)
+
+    def connect(self):
+        if not self.house.google.ready or self.bot.services.gmail.address:
+            return go("/start")
+        return self.page("Connect Gmail", pages.connect(self.token))
+
+    # scanning Gmail -----------------------------------------------------------
+
+    def scan(self):
+        state = self.bot.scanner.state
+        if not self._can_scan():
+            return go("/add")
+        if not state:                                     # somebody new
+            self.bot.scanner.start()
+            state = self.bot.scanner.state
+        if state["state"] == "done" and not self.bot.scanner.busy:
+            return go("/found")
+        return self.page("Scanning Gmail", pages.scanning(state, self.token, bool(self.cfg.chat)))
+
+    def scan_state(self):
+        now = self.bot.scanner.state
+        return data({"mark": now.get("state", ""), "read": now.get("read", 0), "total": now.get("total", 0)})
+
+    def start_scan(self):
+        self.bot.scanner.start()
+        return go("/scan")
 
     def add(self):
         first = not self.store.one("SELECT 1 FROM statements")
-        body = pages.add(self.token, first, self._gmail())
+        body = pages.add(self.token, first)
         return self.page("Your charges", body) if first else self.inside("", "Send a statement", body, 960)
 
     def _read(self, name, content):
         st, _ = self.bot.take_statement(name, content)
         notes = [n for n in st.notes] + ([f"{st.skipped} lines couldn’t be read, so something may be missing."] if st.skipped else [])
-        self.store.put("web_statement", {"rows": len(st.rows), "start": st.start, "end": st.end, "notes": notes})
+        self.store.put("web_statement", {"rows": len(st.rows), "start": st.start, "end": st.end, "notes": notes, "at": self.store.now()})
         n = len(self._decide())
         self.bot.say("📄 I read the statement you added on the website. " + (f"{n} to look at. Decide there, or here with /subs." if n else "Nothing looks wrong."))
 
@@ -226,7 +307,9 @@ class Room:
         return go("/found")
 
     def found(self):
-        info = self.store.get("web_statement")
+        info, scan = self.store.get("web_statement"), self.bot.scanner.state
+        if scan.get("state") == "done" and scan["done_at"] >= (info or {}).get("at", ""):
+            info = {"emails": scan["read"], "notes": [scan["note"]] if scan["note"] else []}
         if not info:
             return go("/add")
         decide = self._decide()
@@ -234,7 +317,7 @@ class Room:
         return self.page("What we found", pages.found(info, decide, self.cfg.currency, others))
 
     def account(self, notice="", code=200):
-        return self.inside("", "Your details", pages.back("Connections", "/connections") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
+        return self.inside("", "Your details", pages.back("Settings", "/settings") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
 
     @staticmethod
     def _next(given):
@@ -247,7 +330,7 @@ class Room:
             self.query = self.form
             return self.account("Please give a name and one email address.", 400)
         self.bot.save_profile(name, email)
-        return go(self._next(self.form) or "/connections")
+        return go(self._next(self.form) or "/settings")
 
     # home ---------------------------------------------------------------------
 
@@ -298,7 +381,24 @@ class Room:
         info = {"any": bool(decide or rest), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
                 "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
                 "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
-        return self.inside("Home", "Home", pages.home(info, self.token), 940, notice, code)
+        info["scan"] = self.bot.scanner.state if self._can_scan() else None
+        info["waiting"] = self._waiting()
+        return self.inside("Overview", "Overview", pages.home(info, self.token), 940, notice, code)
+
+    def _waiting(self):
+        return self.store.one("SELECT count(*) n FROM approvals WHERE status='pending' AND expires_at>?", self.store.now())["n"]
+
+    def approvals(self):
+        show = self.query.get("show", "waiting")
+        now = self.store.now()
+        which = {"waiting": "a.status='pending' AND a.expires_at>?", "approved": "a.status='approved' AND a.created_at<=?",
+                 "rejected": "(a.status IN ('declined','expired') OR (a.status='pending' AND a.expires_at<=?))"}
+        if show not in which:
+            show = "waiting"
+        rows = self.store.all("SELECT a.*, s.company, s.cents, s.currency, s.period_days, j.status job, j.note, s.status sub_status FROM approvals a "
+                              f"JOIN subscriptions s ON s.id=a.sub_id LEFT JOIN jobs j ON j.approval_id=a.id WHERE {which[show]} ORDER BY a.id DESC LIMIT 100", now)
+        counts = {k: self.store.one(f"SELECT count(*) n FROM approvals a WHERE {w}", now)["n"] for k, w in which.items()}
+        return self.inside("Approvals", "Approvals", pages.approvals(show, counts, rows, self.token), 860)
 
     # one subscription ---------------------------------------------------------
 
@@ -353,7 +453,7 @@ class Room:
             return self.reach(sub)
         if watching:
             body = f'<div class="col" style="gap:26px" data-watch="/sub/{sub["id"]}/state" data-mark="{self._mark(sub)}">{body}</div>'
-        return self.inside("Home", name, body)
+        return self.inside("Overview", name, body)
 
     def _checks(self, proof):
         if proof["kind"] == "call-transcript":
@@ -381,8 +481,8 @@ class Room:
             return go(f"/sub/{sub['id']}")
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
-        body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self._gmail() == "ready")
-        return self.inside("Home", "Cancel " + sub["company"], body, 800, notice, code)
+        body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address)
+        return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
 
     def _draft(self, sub, action, route, to):
         if not self.store.get("profile"):
@@ -442,7 +542,7 @@ class Room:
         sub, payload = self.store.sub(a["sub_id"]), json.loads(a["payload"])
         if a["status"] != "pending" or a["expires_at"] <= self.store.now() or payload["route"] == "pack":
             return go(f"/sub/{a['sub_id']}" if a["status"] != "pending" else f"/sub/{a['sub_id']}/reach")
-        return self.inside("Home", "Your yes is needed", pages.approve(sub, a, payload, self.token, self.cfg), 960)
+        return self.inside("Approvals", "Your yes is needed", pages.approve(sub, a, payload, self.token, self.cfg), 960)
 
     def decide(self, approval_id):
         a, nonce = self.store.one("SELECT * FROM approvals WHERE id=?", approval_id), self.form.get("nonce", "")
@@ -461,7 +561,7 @@ class Room:
         if not job:
             return missing()
         said = self.worker.stop(job_id)
-        return self.home() if said.startswith("I ended") else self.inside("Home", "Stop", pages.back() + pages.head(*(
+        return self.home() if said.startswith("I ended") else self.inside("Overview", "Stop", pages.back() + pages.head(*(
             ("Stopped.", "Nothing was sent.", "You can start again whenever you like.") if said.startswith("Stopped") else ("Too late", "to stop.", said))) +
             f'<p class="center">{pages.link("Go home", "/home", "big")}</p>')
 
@@ -481,36 +581,57 @@ class Room:
         for r in self.store.all("SELECT * FROM activity ORDER BY id DESC LIMIT 200"):
             d = date.fromisoformat(r["at"][:10])
             days.setdefault({0: "Today", 1: "Yesterday"}.get((today - d).days, pages.day(r["at"], True)), []).append(r)
-        return self.inside("History", "History", pages.history(days.items(), self.store.log_intact()), 800)
+        return self.inside("Settings", "History", pages.back("Settings", "/settings") + pages.history(days.items(), self.store.log_intact()), 800)
 
     def connections(self):
+        return go("/settings")
+
+    def telegram(self):
+        """Adds a Telegram to this account, or swaps it for another one."""
+        cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SIGNIN)
+        secret, fresh = cookie.value if cookie else "", None
+        row = None if "again" in self.query else self.house.accounts.signin(secret)
+        if not row or row["link_to"] != self.person["id"]:
+            secret = fresh = self.house.accounts.new_signin(self.person["id"])
+            row = self.house.accounts.signin(secret)
+        if row["state"] == "ok":
+            return go("/settings").cookie(SIGNIN, "", 0)
+        link = f"https://t.me/{self.house.username()}?start={code_for(secret)}"
+        reply = self.page("Connect Telegram", pages.telegram(row["state"], row["number"], link, bool(self.cfg.chat)))
+        return reply.cookie(SIGNIN, fresh, 600) if fresh else reply
+
+    def telegram_off(self):
+        if self.person["google_id"]:                      # otherwise they could never sign in again
+            self.house.drop_telegram(self.person["id"])
+        return go("/settings")
+
+    def settings(self):
         last = self.store.one("SELECT * FROM statements ORDER BY end DESC")
-        return self.inside("Connections", "Connections", pages.connections(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token, self._gmail()), 800)
+        return self.inside("Settings", "Settings", pages.settings(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token,
+                           self.bot.services.gmail.address if self.bot.services.gmail else "", self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id), 800)
 
-    # Gmail --------------------------------------------------------------------
+    # the owner's set-up page --------------------------------------------------
 
-    def _gmail(self):
-        """"" when it isn't switched on, "ready" when it can be connected, or the connected address."""
-        gmail = self.bot.services.gmail
-        return (gmail.address or "ready") if gmail else ""
+    def _site(self):
+        return address(self.house, self.headers.get("Host", ""))
 
-    def gmail_connect(self):
-        if not self.bot.services.gmail:
-            return go("/connections")
-        return go(self.bot.services.gmail.begin(self._next(self.query)))
+    def setup(self, notice="", code=200):
+        if self.person["id"] != self.house.cfg.owner_id:
+            return missing()                              # guests don't learn it exists
+        body = pages.setup(self.token, self._site(), bool(self.house.cfg.google_client_id))
+        return self.inside("Settings", "Set up Gmail", body, 720, notice, code)
 
-    def gmail_back(self):
-        if not self.bot.services.gmail:
-            return go("/connections")
-        ok, where = self.bot.services.gmail.finish(self.query.get("state", ""), self.query.get("code", ""))
-        if ok:
-            return go(where or "/connections")
-        return self.inside("Connections", "Gmail not connected", pages.gmail_declined(where), 560, code=400)
-
-    def gmail_disconnect(self):
-        if self.bot.services.gmail:
-            self.bot.services.gmail.disconnect()
-        return go("/connections")
+    def save_setup(self):
+        if self.person["id"] != self.house.cfg.owner_id:
+            return missing()
+        client_id, secret = self.form.get("client_id", "").strip(), self.form.get("secret", "").strip()
+        if not re.fullmatch(r"[\w-]{10,120}\.apps\.googleusercontent\.com", client_id, re.A):
+            return self.setup("That client ID doesn’t look right. It ends in .apps.googleusercontent.com.", 400)
+        if not re.fullmatch(r"[\w-]{10,120}", secret, re.A) or not self._site():
+            return self.setup("That client secret doesn’t look right. Copy it again from Google.", 400)
+        self.house.set_google(client_id, secret, self._site())
+        self.store.log("Google codes saved")
+        return go("/setup")
 
     def export(self):
         tables = "charges statements subscriptions leaks companies approvals jobs proof reminders activity".split()
@@ -520,7 +641,7 @@ class Room:
 
     def erase(self):
         row = self.store.one("SELECT company FROM subscriptions WHERE status='waiting' AND route!='self'")
-        return self.inside("Connections", "Erase everything", pages.erase(self.token, row["company"] if row else ""), 720)
+        return self.inside("Settings", "Erase everything", pages.erase(self.token, row["company"] if row else ""), 720)
 
     def wipe(self):
         if self.worker.busy():

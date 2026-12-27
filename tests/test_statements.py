@@ -121,3 +121,8 @@ def test_small_moves_are_not_a_price_rise(tmp_path):
 
 def test_a_plan_that_already_stopped_is_left_alone(tmp_path):
     assert kinds(store_with(tmp_path, csv_of("2026-01-05,OLD,-10.00", "2026-02-05,OLD,-10.00", "2026-12-05,SHOE SHOP,-80.00"))) == []
+
+
+def test_a_legal_ending_is_not_part_of_the_name():
+    from tollbane.reader import company_of
+    assert company_of("Spotify AB")[1] == company_of("Spotify")[1] == company_of("SPOTIFY LIMITED")[1] == "spotify"

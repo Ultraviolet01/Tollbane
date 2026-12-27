@@ -11,7 +11,8 @@ MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 SYMBOLS = {"$": "USD", "£": "GBP", "€": "EUR", "₦": "NGN"}
 NOISE = {"payment", "purchase", "pos", "card", "debit", "recurring", "subscription", "online", "web",
          "to", "from", "ref", "inc", "ltd", "llc", "co", "com", "www", "bill", "the", "visa",
-         "mastercard", "autopay", "ach", "direct", "help", "monthly", "membership", "trial"}
+         "mastercard", "autopay", "ach", "direct", "help", "monthly", "membership", "trial",
+         "ab", "gmbh", "bv", "pte", "plc", "corp", "limited"}
 
 
 class StatementError(Exception):
@@ -274,7 +275,9 @@ def save(store, st):
     """Returns how many charges were new. Uploading an overlapping statement is safe."""
     with store.tx():
         before = store.one("SELECT count(*) c FROM charges")["c"]
-        for r in st.rows:
+        for r in st.rows:                                 # the bank's line replaces a receipt for the same payment
+            store.run("DELETE FROM charges WHERE source='gmail' AND company_key=? AND currency=? AND cents=? AND abs(julianday(date)-julianday(?))<=4",
+                      r.key, r.currency, r.cents, r.date)
             store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint) "
                       "VALUES(?,?,?,?,?,?,?)", r.date, r.key, r.company, r.raw, r.cents, r.currency, r.fingerprint)
         store.run("INSERT INTO statements(start,end,rows,skipped,at) VALUES(?,?,?,?,?)",

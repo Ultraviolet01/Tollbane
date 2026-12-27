@@ -79,7 +79,7 @@ def house(tmp_path, clock):
 
 
 def begin(house):
-    b = Browser(house).get("/login")
+    b = Browser(house).get("/login?with=telegram")
     b.link = re.search(r"https://t\.me/Test_bot\?start=(\w+)", b.text)[1]
     return b
 
@@ -97,7 +97,7 @@ def sign_in(house, who):
 
 def test_signing_in_and_out(house):
     b = sign_in(house, ADA)
-    assert "Send a statement" in b.text and web.SESSION in b.cookies
+    assert "Choose a file" in b.text and web.SESSION in b.cookies
     b.get("/connections")
     assert "@u21" in b.text
     old = dict(b.cookies)
@@ -162,7 +162,7 @@ def test_closed_means_only_the_owner(house):
     before = len(house.telegram.sent)
     house.type(ADA, "/subs")
     assert len(house.telegram.sent) == before and ADA not in house.apps
-    assert "Send a statement" in sign_in(house, OWNER).text
+    assert "Choose a file" in sign_in(house, OWNER).text
 
 
 def test_there_is_a_limit_on_people(house):

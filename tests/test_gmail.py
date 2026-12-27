@@ -1,51 +1,79 @@
-"""Sending from the person's own Gmail: only what they approved, only from the account they connected."""
+"""Google sign-in, looking through Gmail, and sending from it: only what was approved, only from the connected account."""
 import base64
 import email
 import json
+import re
 import threading
+import time
+from datetime import datetime, timedelta
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from test_web import ADA, BEN, OWNER, Telegram, sign_in, with_phone
+from test_web import ADA, BEN, OWNER, Browser, Telegram, sign_in, with_phone
+from tollbane import lock, web
+from tollbane.ai import AIError
 from tollbane.config import Config
 from tollbane.demo import SAMPLE
-from tollbane.gmail import SEND
+from tollbane.gmail import READ, SEND
 from tollbane.house import House
 from tollbane.services import ServiceError
-from tollbane.web import HEADERS
+
+YES = "Your membership has been cancelled. Your reference is FG48213."
+b64 = lambda t: base64.urlsafe_b64encode(t.encode()).decode().rstrip("=")
 
 
 @pytest.fixture
-def google():
+def google(clock):
     class H(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body, headers = self.rfile.read(int(self.headers["Content-Length"])), self.headers
+        def go(self):
+            body = self.rfile.read(int(self.headers["Content-Length"] or 0))
+            path, query = unquote(urlsplit(self.path).path), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
             code, out = 200, {}
-            if self.path == "/token":
+            if path == "/token":
                 form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
                 H.tokens.append(form)
                 if form["grant_type"] == "authorization_code":
-                    claims = base64.urlsafe_b64encode(json.dumps({"email": H.who, "email_verified": True}).encode()).decode().rstrip("=")
-                    out = {"access_token": "acc", "refresh_token": "ref-" + H.who, "scope": H.scope, "id_token": f"h.{claims}.s"}
+                    out = {"access_token": "acc", "scope": H.scope, "id_token": f"h.{b64(json.dumps({'sub': 'id-' + H.who, 'email': H.who, 'email_verified': True, 'name': 'Ada Obi'}))}.s"}
+                    if H.lasting:
+                        out["refresh_token"] = "ref-" + H.who
                 else:
-                    code, out = H.refresh, {"access_token": "acc"}
-            elif self.path == "/revoke":
+                    code, out = H.refresh, {"access_token": "acc", "expires_in": 3600}
+            elif path == "/revoke":
                 H.revoked.append(parse_qs(body.decode())["token"][0])
+            elif path.endswith("/send"):
+                H.sent.append(email.message_from_bytes(base64.urlsafe_b64decode(json.loads(body)["raw"]), policy=default))
+                code, out = H.sending, {"id": f"g{len(H.sent)}", "threadId": f"th{len(H.sent)}"}
+            elif path.endswith("/messages"):
+                H.searches.append(query["q"])
+                tags = re.findall(r'subject:"(TB-\w+)"', query["q"])
+                out = {"messages": [{"id": m["id"]} for m in reversed(H.box) if (any(t in m["subject"] for t in tags) if tags else m["receipt"])]}
+            elif "/threads/" in path:
+                out = {"messages": [{"id": m["id"]} for m in H.box if m["thread"] == path.rsplit("/", 1)[1]]}
             else:
-                H.sent.append((headers["Authorization"], email.message_from_bytes(base64.urlsafe_b64decode(json.loads(body)["raw"]), policy=default)))
-                code, out = H.sending, {"id": f"g{len(H.sent)}"}
+                m = next(m for m in H.box if m["id"] == path.rsplit("/", 1)[1])
+                H.opened.append(m["id"])
+                part = {"mimeType": m["kind"], "body": {"data": b64(m["text"])}}
+                out = {"id": m["id"], "threadId": m["thread"], "internalDate": str(m["at"] * 1000),
+                       "payload": {"mimeType": "multipart/alternative", "headers": [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}], "parts": [part]}}
             data = json.dumps(out).encode()
             self.send_response(code)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        do_GET = do_POST = go
 
         def log_message(self, *_):
             pass
-    H.tokens, H.revoked, H.sent, H.who, H.scope, H.refresh, H.sending = [], [], [], "ada@gmail.com", f"openid email {SEND}", 200, 200
+    H.tokens, H.revoked, H.sent, H.box, H.searches, H.opened = [], [], [], [], [], []
+    H.who, H.scope, H.refresh, H.sending, H.lasting = "ada@gmail.com", f"openid email profile {READ} {SEND}", 200, 200, True
+
+    def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain"):
+        H.box.append({"id": f"m{len(H.box)}", "thread": thread or f"t{len(H.box)}", "from": sender, "subject": subject, "text": text, "receipt": receipt, "kind": kind,
+                      "at": int((clock() - timedelta(days=days_ago)).timestamp())})
+    H.arrive = arrive
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     H.url = f"http://127.0.0.1:{s.server_port}"
@@ -53,29 +81,68 @@ def google():
     s.shutdown()
 
 
-@pytest.fixture
-def house(tmp_path, clock, google):
-    h = House(Config(data_dir=tmp_path / "d", mode="live", guests="live", owner_id=OWNER, signups="open", site_url="https://t.example/", google_client_id="cid",
-                     google_client_secret="sec", google_token_url=google.url + "/token", google_revoke_url=google.url + "/revoke", gmail_url=google.url), Telegram(quiet=True), clock)
+class Reader:
+    """Stands in for Claude: reads the simple receipts these tests write. `lies` are added to every answer."""
+    lies, down = [], False
+
+    def read_receipts(self, emails):
+        if self.down:
+            raise AIError("daily limit reached")
+        out = []
+        for i, m in enumerate(emails, 1):
+            hit = re.search(r"(\w+) (charged|will charge) you (?:USD|\$) ?([\d.]+) (monthly|yearly|once)(?: on (\S+))?", m["text"])
+            if hit:
+                out.append({"email": i, "kind": "charge" if hit[2] == "charged" else "upcoming", "company": hit[1], "amount": hit[3], "currency": "USD",
+                            "every_days": {"monthly": 30, "yearly": 365, "once": 0}[hit[4]], "date": hit[5] or ""})
+        return out + self.lies
+
+    def find_contact(self, company):
+        return {}
+
+    def agrees_cancelled(self, text):
+        return True
+
+
+def build(tmp_path, clock, google, mode="live", **more):
+    h = House(Config(**{**dict(data_dir=tmp_path / "d", mode=mode, guests=mode, owner_id=OWNER, signups="open", site_url="https://t.example/", google_client_id="cid", google_client_secret="sec",
+                               google_token_url=google.url + "/token", google_revoke_url=google.url + "/revoke", gmail_url=google.url), **more}), Telegram(quiet=True), clock)
+    h.ai = h.owner.bot.services.ai = Reader()
     return with_phone(h)
 
 
-def ready(house, who=ADA, address="ada@gmail.com"):
-    b = sign_in(house, who)
-    b.upload(SAMPLE.read_bytes())
+@pytest.fixture
+def house(tmp_path, clock, google):
+    return build(tmp_path, clock, google)
+
+
+def start(b, path="/google"):
+    return {k: v[0] for k, v in parse_qs(urlsplit(b.get(path, follow=False).where).query).items()}
+
+
+def with_google(house, b=None, path="/google"):
+    b = b or Browser(house)
+    asked = start(b, path)
+    return b.get(f"/gmail/back?state={asked['state']}&code=abc")
+
+
+def me(house, address="ada@gmail.com"):
+    return house.app(house.accounts.by_google("id-" + address)["id"])
+
+
+def finish_scan(house, app):
+    app.bot.scanner.thread.join(10)
+    assert not app.bot.scanner.busy
+
+
+def ready(house, address="ada@gmail.com"):
+    """Signed in with Google, with something to cancel and a contact."""
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    b.upload(SAMPLE.read_bytes()) if b.get("/add") else None
     b.get("/account").post("/account", name="Ada Obi", email=address)
     b.post("/sub/1/contact", contact="help@fitgym.com")
-    return b, house.app(who)
-
-
-def start(b, path="/gmail/connect"):
-    where = b.get(path, follow=False).where
-    return {k: v[0] for k, v in parse_qs(urlsplit(where).query).items()}
-
-
-def connect(b):
-    asked = start(b, "/gmail/connect?next=/sub/1/reach")
-    return b.get(f"/gmail/back?state={asked['state']}&code=abc")
+    return b, app
 
 
 def approve(b, app, answer="yes"):
@@ -86,123 +153,339 @@ def approve(b, app, answer="yes"):
     return page
 
 
-def test_it_asks_only_for_sending(house, google):
-    b, app = ready(house)
-    assert "Send from your Gmail" in b.text and "Connect" in b.text
-    asked = start(b)
-    assert asked["scope"] == f"openid email {SEND}" and asked["redirect_uri"] == "https://t.example/gmail/back"
-    assert asked["access_type"] == "offline" and asked["code_challenge_method"] == "S256"
-    b = connect(b)
-    assert b.where is None and "Cancel Fitgym." in b.text and app.bot.services.gmail.address == "ada@gmail.com"
-    assert google.tokens[-1]["client_secret"] == "sec" and google.tokens[-1]["code_verifier"]
-    assert "ref-ada" not in b.get("/export").text and "form-action 'self'" in HEADERS["Content-Security-Policy"]
+# signing in -----------------------------------------------------------------------------------------
 
+def test_google_signs_in_connects_gmail_and_scans_by_itself(house, google):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 40)
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 10)
+    b = Browser(house).get("/login")
+    assert "Continue with Google" in b.text and "Continue with Telegram" in b.text and "t.me" not in b.text
+    asked = start(b)
+    assert asked["scope"] == f"openid email profile {READ} {SEND}" and asked["redirect_uri"] == "https://t.example/gmail/back" and asked["code_challenge_method"] == "S256"
+    b = with_google(house, b)
+    assert web.SESSION in b.cookies and ("small print" in b.text or "$191.88" in b.text)
+    app = me(house)
+    finish_scan(house, app)
+    assert "$191.88" in b.get("/found").text and "Checked 2 emails" in b.text
+    b.get("/home")
+    assert "1 charge needs you." in b.text and "ada@gmail.com" in b.text and "Scan now" in b.text
+    assert [n in b.text for n in ("Overview", "Approvals", "Settings")] == [True] * 3
+    assert "ref-ada" not in b.get("/export").text and not house.telegram.sent
+
+
+def test_coming_back_is_the_same_account(house, google):
+    with_google(house)
+    first = me(house)
+    google.lasting = False                                # Google gives the lasting permission only the first time
+    b = with_google(house)
+    assert me(house) is first and "Overview" in b.get("/home").text and len(house.accounts.everyone()) == 1
+    google.who = "new@gmail.com"                          # never seen, and no lasting permission: ask properly
+    b = Browser(house)
+    asked = start(b)
+    back = b.get(f"/gmail/back?state={asked['state']}&code=x", follow=False)
+    assert "prompt=consent" in back.where and web.SESSION not in b.cookies
+
+
+def test_telegram_first_must_still_connect_gmail(house, google):
+    b = sign_in(house, ADA)
+    assert "One more step:" in b.text
+    for path in ("/home", "/approvals", "/settings", "/add", "/sub/1"):
+        assert b.get(path, follow=False).where == "/connect"
+    assert b.post("/sample", follow=False).where == "/connect"
+    with_google(house, b)
+    assert house.accounts.person(ADA)["google_id"] == "id-ada@gmail.com" and "Overview" in b.get("/home").text
+    b2 = with_google(house)                               # from now on Google alone opens the same account
+    assert "@u21" in b2.get("/settings").text
+
+
+def test_only_the_browser_that_started_can_finish(house, google):
+    a, thief = Browser(house), Browser(house)
+    asked = start(a)
+    assert "Nothing was" in thief.get(f"/gmail/back?state={asked['state']}&code=x").text and web.SESSION not in thief.cookies
+    assert "Nothing was" in a.get("/gmail/back?state=wrong&code=x").text and not google.tokens
+    asked = start(a)
+    b = sign_in(house, ADA)
+    b.cookies[web.GOOGLE] = a.cookies[web.GOOGLE]         # started signed out, finished signed in
+    assert "Nothing was" in b.get(f"/gmail/back?state={asked['state']}&code=x").text and not google.tokens
+
+
+def test_both_boxes_are_needed(house, google):
+    for scope in (f"openid email {SEND}", f"openid email {READ}"):
+        google.scope = scope
+        assert "Both boxes" in with_google(house).text
+    assert not house.accounts.everyone() and len(google.revoked) == 2
+    b = Browser(house)
+    assert b.get(f"/gmail/back?state={start(b)['state']}&error=access_denied").code == 400
+
+
+def test_closed_and_full_houses(house, google):
+    house.cfg.signups = "closed"
+    assert "Not open" in with_google(house).text and not house.accounts.everyone()
+    o = sign_in(house, OWNER)
+    with_google(house, o)
+    assert "Overview" in with_google(house).get("/home").text  # the owner, by Google
+
+
+# changing Gmail and Telegram -------------------------------------------------------------------------
+
+def link_telegram(house, b, who):
+    b.get("/telegram?again=1")
+    code = re.search(r"start=(\w+)", b.text)[1]
+    house.type(who, f"/start {code}")
+    number = re.search(r'class="number">(\d\d)<', b.get("/telegram").text)[1]
+    house.tap(who, next(x["callback_data"] for x in house.telegram.sent[-1]["buttons"] if x["text"] == number))
+    return b.get("/telegram")
+
+
+def test_telegram_can_be_added_changed_and_removed(house, google):
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    assert "Optional" in b.get("/settings").text and app.cfg.chat == 0
+    link_telegram(house, b, ADA)
+    assert "@u21" in b.get("/settings").text and app.cfg.chat == ADA
+    house.type(ADA, "/subs")
+    assert house.telegram.to == ADA
+    link_telegram(house, b, BEN)
+    house.type(BEN, "/subs")
+    assert house.telegram.to == BEN and app.cfg.chat == BEN
+    n = len(house.telegram.sent)
+    house.type(ADA, "/subs")                              # the old one no longer works
+    assert len(house.telegram.sent) == n
+    b.get("/settings").post("/telegram/off")
+    house.type(BEN, "/subs")
+    assert app.cfg.chat == 0 and len(house.telegram.sent) == n
+    assert len(house.accounts.everyone()) == 1
+
+
+def test_telegram_can_sign_in_to_a_google_account(house, google):
+    b = with_google(house)
+    link_telegram(house, b, ADA)
+    other = Browser(house)
+    other.get("/login?with=telegram")
+    house.type(ADA, "/start " + re.search(r"start=(\w+)", other.text)[1])
+    number = re.search(r'class="number">(\d\d)<', other.get("/login").text)[1]
+    house.tap(ADA, next(x["callback_data"] for x in house.telegram.sent[-1]["buttons"] if x["text"] == number))
+    assert "ada@gmail.com" in other.get("/login").get("/settings").text and len(house.accounts.everyone()) == 1
+
+
+def test_two_accounts_of_one_person_become_one(house, google):
+    house.type(OWNER, "/start")                           # the owner used the bot first
+    house.owner.bot.take_statement("s.csv", SAMPLE.read_bytes())
+    b = with_google(house)                                # and later came in with Google
+    link_telegram(house, b, OWNER)
+    assert "Fitgym" in b.get("/home").text and house.accounts.everyone() == [OWNER]
+    assert house.owner.bot.services.gmail.address == "ada@gmail.com" and not google.revoked
+    assert "Fitgym" in with_google(house).get("/home").text
+
+
+def test_accounts_with_their_own_gmail_are_never_mixed(house, google):
+    a = sign_in(house, ADA)
+    with_google(house, a)
+    google.who = "ben@gmail.com"
+    b = with_google(house)
+    assert "already has its own" in link_telegram(house, b, ADA).text
+    assert house.accounts.person(ADA)["google_id"] == "id-ada@gmail.com" and me(house, "ben@gmail.com").cfg.chat == 0
+    google.who = "ada@gmail.com"
+    assert "already used" in with_google(house, b).text and me(house, "ben@gmail.com").bot.services.gmail.address == "ben@gmail.com"
+
+
+def test_changing_gmail(house, google):
+    b = with_google(house)
+    app = me(house)
+    google.who = "ada2@gmail.com"
+    assert "ada2@gmail.com" in with_google(house, b, "/google?next=/settings").get("/settings").text
+    assert me(house, "ada2@gmail.com") is app and google.revoked == ["ref-ada@gmail.com"] and not house.accounts.by_google("id-ada@gmail.com")
+
+
+def test_erasing_tells_google(house, google):
+    b = with_google(house)
+    finish_scan(house, me(house))
+    b.get("/erase").post("/erase")
+    assert google.revoked == ["ref-ada@gmail.com"] and not house.accounts.everyone()
+    assert b.get("/home", follow=False).where == "/login"
+
+
+def test_an_older_database_still_opens(tmp_path, clock):
+    import sqlite3
+    from tollbane.accounts import Accounts
+    c = sqlite3.connect(tmp_path / "site.db")
+    c.executescript("CREATE TABLE people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL); INSERT INTO people VALUES(21,'Ada','ada','x');"
+                    "CREATE TABLE signins(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, number INTEGER NOT NULL, state TEXT NOT NULL, person_id INTEGER, name TEXT, username TEXT, expires_at TEXT NOT NULL);")
+    c.commit()
+    a = Accounts(tmp_path / "site.db", clock)
+    assert a.by_telegram(21)["id"] == 21 and a.person(21)["google_id"] is None and a.new_signin(21)
+
+
+# scanning -------------------------------------------------------------------------------------------
+
+def test_the_ai_is_not_believed_without_the_email(house, google):
+    google.arrive("Spotify <no-reply@spotify.com>", "Receipt", "Spotify charged you $11.99 monthly", 3)
+    base = {"email": 1, "kind": "charge", "company": "Spotify", "amount": "11.99", "currency": "USD", "every_days": 30, "date": ""}
+    Reader.lies = [{**base, "company": "Fitgym"}, {**base, "amount": "99.00"}, {**base, "currency": "GBP"}, {**base, "email": 9}, {**base, "amount": "free"}]
+    try:
+        with_google(house)
+        finish_scan(house, me(house))
+    finally:
+        Reader.lies = []
+    rows = me(house).store.all("SELECT * FROM charges")
+    assert [(r["company"], r["cents"], r["currency"], r["source"]) for r in rows] == [("Spotify", 1199, "USD", "gmail")]
+
+
+def test_what_a_scan_keeps_and_what_it_leaves(house, google, clock):
+    google.arrive("Shop <a@shop.com>", "Your order receipt", "Shop charged you $80.00 once", 5)
+    google.arrive("News <a@news.com>", "Our subscription news", "Lots of words and no price", 5)
+    google.arrive("Cloudbox <a@cloudbox.com>", "Payment receipt", "<html><p>Cloudbox charged you $99.00 yearly</p></html>", 60, kind="text/html")
+    google.arrive("Paper <a@paper.com>", "Your trial", "Paper will charge you $12.00 monthly on 2027-01-05", 1)
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    assert [r["company"] for r in app.store.all("SELECT * FROM charges")] == ["Cloudbox"]
+    assert "a year" in b.get("/found").text and "$99.00" in b.text
+    note = app.store.one("SELECT * FROM reminders")
+    assert note["due"] == "2027-01-03" and "Paper will charge you 12.00 USD" in note["text"]
+    opened = len(google.opened)
+    google.arrive("Cloudbox <a@cloudbox.com>", "Payment receipt", "Cloudbox charged you $5.00 monthly", 0)
+    b.get("/home").post("/scan")
+    finish_scan(house, app)
+    assert len(google.opened) == opened + 1               # old emails are not read again
+
+
+def test_a_receipt_and_the_bank_line_are_one_payment(house, google):
+    for days in (29, 60, 90):
+        google.arrive("Fitgym <a@fitgym.com>", "Receipt", "Fitgym charged you $40.00 monthly", days)
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    b.get("/add").upload(SAMPLE.read_bytes())
+    b.get("/home").post("/scan")
+    finish_scan(house, app)
+    rows = app.store.all("SELECT * FROM charges WHERE company='Fitgym'")
+    assert len(rows) == 3 and {r["source"] for r in rows} == {"statement"}
+    assert not app.store.one("SELECT 1 FROM leaks l JOIN subscriptions s ON s.id=l.sub_id WHERE s.company='Fitgym' AND l.kind='duplicate'")
+
+
+def test_scanning_from_the_chat(house, google):
+    b = sign_in(house, ADA)
+    house.type(ADA, "/scan")
+    assert "isn't connected yet" in house.telegram.sent[-1]["text"]
+    with_google(house, b)
+    app = house.app(ADA)
+    finish_scan(house, app)
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 2)
+    house.type(ADA, "/scan")
+    finish_scan(house, app)
+    said = [m["text"] for m in house.telegram.sent]
+    assert any("I checked 1 email in your Gmail" in t for t in said) and any("Netflix" in t for t in said)
+
+
+def test_when_a_scan_goes_wrong_it_says_so(house, google, monkeypatch):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 2)
+    monkeypatch.setattr(Reader, "down", True)
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    assert "stopped early" in b.get("/scan").text and "allowance" in b.text and not app.busy()
+    monkeypatch.setattr(Reader, "down", False)
+    b.post("/scan")                                       # nothing was marked as read, so nothing is lost
+    finish_scan(house, app)
+    assert app.store.one("SELECT 1 FROM charges")
+
+
+# sending and hearing back ----------------------------------------------------------------------------
 
 def test_nothing_leaves_before_the_yes_and_then_exactly_once(house, google, clock):
     b, app = ready(house)
-    connect(b)
-    page = approve(b, app, "no")
+    assert "ada@gmail.com" in approve(b, app, "no")
     clock.forward(seconds=60)
     house.tick()
     assert not google.sent
-    page = approve(b, app)
-    assert "ada@gmail.com" in page and "in a moment." in b.text and not google.sent
+    approve(b, app)
+    assert "in a moment." in b.text and not google.sent
     clock.forward(seconds=16)
     house.tick()
     house.tick()
-    assert len(google.sent) == 1
-    auth, m = google.sent[0]
     asked = json.loads(app.store.one("SELECT payload FROM approvals ORDER BY id DESC")["payload"])
-    assert auth == "Bearer acc" and m["To"] == "help@fitgym.com" and m["From"] == "Ada Obi <ada@gmail.com>" and m["Subject"] == asked["subject"]
-    assert m.get_content().strip() == asked["body"].strip()  # word for word what was approved
-    assert app.store.sub(1)["status"] == "waiting" and "paste it" in b.get("/sub/1").text
+    assert len(google.sent) == 1 and google.sent[0]["To"] == "help@fitgym.com" and google.sent[0]["From"] == "Ada Obi <ada@gmail.com>"
+    assert google.sent[0]["Subject"] == asked["subject"] and google.sent[0].get_content().strip() == asked["body"].strip()
 
 
-def test_stop_keeps_it_from_leaving(house, google, clock):
+def test_the_companys_answer_is_found_in_gmail(house, google, clock):
     b, app = ready(house)
-    connect(b)
+    approve(b, app)
+    clock.forward(seconds=16)
+    house.tick()
+    tag = json.loads(app.store.one("SELECT payload FROM approvals ORDER BY id DESC")["payload"])["tag"]
+    app.bot.services.gmail.looked = 0
+    google.arrive("Ada <ada@gmail.com>", f"Please cancel [{tag}]", "Hello, " + YES, receipt=False, thread="th1")   # our own words prove nothing
+    google.arrive("Fraud <help@fitgym-pay.com>", f"Re: [{tag}]", YES, receipt=False)
+    house.tick()
+    assert app.store.sub(1)["status"] == "waiting"
+    app.bot.services.gmail.looked = 0
+    google.arrive("Fitgym <help@fitgym.com>", "Your request", YES, receipt=False, thread="th1")   # no code in the subject, but the same conversation
+    house.tick()
+    assert app.store.sub(1)["status"] == "cancelled" and app.store.sub(1)["confirmed_by"] == "company" and ">Proven<" in b.get("/sub/1").text
+
+
+def test_stop_changed_requests_and_other_accounts(house, google, clock):
+    b, app = ready(house)
     approve(b, app)
     assert "Nothing was sent." in b.post("/job/1/stop").text
-    clock.forward(seconds=30)
-    house.tick()
-    assert not google.sent
-
-
-def test_a_changed_request_or_another_account_is_not_sent(house, google, clock):
-    b, app = ready(house)
-    connect(b)
     approve(b, app)
-    app.store.run("UPDATE approvals SET payload=replace(payload, 'help@fitgym.com', 'other@evil.com')")
+    app.store.run("UPDATE approvals SET payload=replace(payload, 'help@fitgym.com', 'other@evil.com') WHERE status='approved'")
     clock.forward(seconds=16)
     house.tick()
-    assert not google.sent and "changed after it was approved" in house.telegram.sent[-1]["text"]
+    assert not google.sent and app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"].startswith("The request changed")
     approve(b, app)
     google.who = "someone@gmail.com"
-    connect(b)                                            # a different Gmail since the yes
+    with_google(house, b)                                 # a different Gmail since the yes
     clock.forward(seconds=16)
     house.tick()
-    assert not google.sent and "no longer connected" in house.telegram.sent[-1]["text"]
-
-
-def test_only_the_person_who_started_can_finish(house, google):
-    a, ada = ready(house)
-    b, ben = ready(house, BEN, "ben@gmail.com")
-    asked = start(a)
-    assert "Nothing was connected" in b.get(f"/gmail/back?state={asked['state']}&code=x").text
-    assert "Nothing was connected" in a.get("/gmail/back?state=wrong&code=x").text
-    assert not google.tokens and not ada.bot.services.gmail.address and not ben.bot.services.gmail.address
-    state = start(a)["state"]
-    a.get(f"/gmail/back?state={state}&code=x")
-    assert ada.bot.services.gmail.address
-    assert "Nothing was connected" in a.get(f"/gmail/back?state={state}&code=x").text   # works once
-
-
-def test_leaving_the_box_unticked_connects_nothing(house, google):
-    b, app = ready(house)
-    google.scope = "openid email"
-    assert "left the “send email” box unticked" in connect(b).text and not app.bot.services.gmail.address and google.revoked
-    asked = start(b)
-    assert b.get(f"/gmail/back?state={asked['state']}&error=access_denied").code == 400
+    assert not google.sent and "no longer connected" in app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"]
 
 
 def test_permission_taken_back(house, google, clock):
     b, app = ready(house)
-    connect(b)
     approve(b, app)
-    google.refresh = 400
+    google.refresh, app.bot.services.gmail.until = 400, 0
     clock.forward(seconds=16)
     house.tick()
-    assert not google.sent and "connected again" in house.telegram.sent[-1]["text"] and not app.bot.services.gmail.address
-    assert ">Connect<" in b.get("/connections").text.replace("<span>", "")
+    assert not google.sent and "connected again" in app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"]
+    assert "One more step:" in b.get("/home").text
 
 
 def test_an_unclear_send_is_never_repeated(house, google, clock):
     b, app = ready(house)
-    connect(b)
     approve(b, app)
     google.sending = 500
     clock.forward(seconds=16)
     for _ in range(4):
         house.tick()
         clock.forward(minutes=5)
-    assert len(google.sent) == 1 and app.store.one("SELECT status FROM jobs")["status"] == "unknown"
+    assert len(google.sent) == 1 and app.store.one("SELECT status FROM jobs ORDER BY id DESC")["status"] == "unknown"
 
 
-def test_disconnecting_and_erasing_tell_google(house, google):
+def test_the_approvals_page(house, google, clock):
     b, app = ready(house)
-    connect(b)
-    b.get("/connections").post("/gmail/disconnect")
-    assert google.revoked == ["ref-ada@gmail.com"] and not app.bot.services.gmail.address
-    connect(b)
-    b.get("/erase").post("/erase")
-    assert len(google.revoked) == 2
+    assert "Nothing is waiting" in b.get("/approvals").text
+    b.post("/sub/1/route", route="gmail")
+    assert "Cancel Fitgym" in b.get("/approvals").text and "Review" in b.text and "1 waiting for your yes" in b.get("/home").text
+    a = app.store.one("SELECT * FROM approvals ORDER BY id DESC")
+    b.post(f"/approve/{a['id']}", nonce=a["nonce"], answer="no")
+    assert "Rejected" in b.get("/approvals?show=rejected").text and "Cancel Fitgym" in b.text
+    approve(b, app)
+    assert "Sending soon" in b.get("/approvals?show=approved").text
+    b.post("/sub/2/contact", contact="a@streambox.com")
+    b.post("/sub/2/route", route="gmail")
+    clock.forward(hours=25)
+    assert "Ran out" in b.get("/approvals?show=rejected").text and "Nothing is waiting" in b.get("/approvals?show=nonsense").text
 
 
-def test_the_chat_can_send_it_too_and_warns_about_another_address(house, google, clock):
+def test_the_chat_can_approve_and_warns_about_another_address(house, google, clock):
     b, app = ready(house, address="ada@work.com")
-    connect(b)
-    house.tap(ADA, "cancel:1")
-    house.tap(ADA, next(x["callback_data"] for x in house.telegram.sent[-1]["buttons"] if "my Gmail" in x["text"]))
+    link_telegram(house, b, ADA)
+    b.post("/sub/1/route", route="gmail")                 # asked on the website, answered in the chat
+    house.type(ADA, "/approvals")
     m = house.telegram.sent[-1]
     assert "From:</b> ada@gmail.com" in m["text"] and "They may refuse" in m["text"]
     house.tap(ADA, next(x["callback_data"] for x in m["buttons"] if "Approve" in x["text"]))
@@ -212,18 +495,51 @@ def test_the_chat_can_send_it_too_and_warns_about_another_address(house, google,
 
 
 def test_header_tricks_in_a_name_go_nowhere(house, google):
-    b, app = ready(house)
-    connect(b)
+    _, app = ready(house)
     pay = {"from": "ada@gmail.com", "to": "a@b.co", "name": "Ada\r\nBcc: x@y.z", "subject": "Hi\r\nBcc: x@y.z", "body": "x"}
     with pytest.raises(ServiceError):
         app.bot.services.gmail.send(pay)
     app.bot.services.gmail.send({**pay, "name": "Ada, <x@y.z>"})
-    assert google.sent[0][1]["Bcc"] is None and len(google.sent[0][1]["From"].addresses) == 1
+    assert google.sent[0]["Bcc"] is None and len(google.sent[0]["From"].addresses) == 1
 
 
-def test_practice_never_touches_gmail(tmp_path, clock, google):
-    h = House(Config(data_dir=tmp_path / "d", mode="practice", owner_id=OWNER, signups="open", site_url="https://t", google_client_id="cid"), Telegram(quiet=True), clock)
-    with_phone(h)
-    assert not h.owner.bot.services.gmail and not h.app(ADA).bot.services.gmail
-    b = sign_in(h, ADA)
-    assert b.get("/gmail/connect", follow=False).where == "/connections" and "Not yet" in b.get("/connections").text
+def test_practice_reads_gmail_but_never_sends_from_it(tmp_path, clock, google):
+    h = build(tmp_path, clock, google, mode="practice")
+    b, app = ready(h)
+    assert "Practice company" in b.get("/sub/2/reach").text and "Practice mode" in b.text
+    b.post("/sub/1/route", route="gmail")
+    assert not app.store.one("SELECT 1 FROM approvals")
+    with pytest.raises(lock.Locked):
+        app.bot.draft(app.store.sub(1), "cancel", "gmail", "help@fitgym.com")
+    b.post("/sub/1/route", route="email")
+    a = app.store.one("SELECT * FROM approvals")
+    b.post(f"/approve/{a['id']}", nonce=a["nonce"], answer="yes")
+    clock.forward(seconds=16)
+    h.tick()
+    h.tick()
+    assert app.store.sub(1)["status"] == "not_proven" and not google.sent
+
+
+# the owner's codes ----------------------------------------------------------------------------------
+
+def test_only_the_owner_can_save_the_codes(tmp_path, clock, google):
+    off = dict(site_url="", google_client_id="", google_client_secret="")
+    h = build(tmp_path, clock, google, **off)
+    guest, owner = sign_in(h, ADA), sign_in(h, OWNER)
+    good = {"client_id": "123456789012-abcdef.apps.googleusercontent.com", "secret": "GOCSPX-verysecret"}
+    assert guest.get("/setup").code == 404 and "/setup" not in guest.get("/settings").text
+    assert guest.post("/setup", **good).code == 404 and not h.google_file.exists()
+    assert "https://x.example/gmail/back" in owner.get("/settings").get("/setup").text
+    assert owner.post("/setup", client_id="nope", secret="x").code == 400
+    assert "codes are saved" in owner.post("/setup", **good).text and good["secret"] not in owner.text
+    assert h.google_file.stat().st_mode & 0o777 == 0o600 and good["secret"] not in owner.get("/export").text
+    asked = start(owner)
+    assert asked["client_id"] == good["client_id"] and asked["redirect_uri"] == "https://x.example/gmail/back" and "Continue with Google" in Browser(h).get("/login").text
+    assert guest.get("/home", follow=False).where == "/connect"
+    again = build(tmp_path, clock, google, **off)         # still there after a restart
+    assert again.google.ready and again.app(BEN).bot.services.gmail.google.cfg.google_client_secret == good["secret"]
+
+
+def test_the_configured_address_beats_the_host_header(house):
+    b = sign_in(house, OWNER)
+    assert "https://t.example/gmail/back" in b.get("/setup").text and 'content="https://t.example/static/preview.jpg"' in b.get("/").text

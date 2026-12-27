@@ -28,6 +28,8 @@ def _digest(sub_id, action, canon):
 def propose(store, cfg, sub_id, action, payload):
     if payload.get("route") not in ACTIONS.get(action, ()):
         raise Locked("That is not something Tollbane is allowed to do.")
+    if payload["route"] in ("gmail", "own") and cfg.practice:
+        raise Locked("Practice mode never writes to a real company.")
     if payload["route"] in ("email", "phone") and not cfg.practice and not cfg.may_send:
         raise Locked("Please send this one from your own email.")
     canon = _canon(payload)

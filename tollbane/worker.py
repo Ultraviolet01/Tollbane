@@ -20,7 +20,7 @@ def _tag(job):
 class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
-        self.mail_down = False
+        self.mail_down, self.own_mail = False, set()
 
     def recover(self):
         """On start-up: anything caught mid-send may or may not have gone out, so ask instead of repeating."""
@@ -97,7 +97,8 @@ class Worker:
             elif job["route"] == "gmail":
                 if not self.services.gmail:
                     raise ServiceError("Gmail is not set up yet")
-                self._set(job, "waiting", external_id=self.services.gmail.send(payload))
+                message_id, thread = self.services.gmail.send(payload)
+                self._set(job, "waiting", external_id=message_id, thread_id=thread)
                 self.store.log("email sent", "ok", f"From {payload['from']} to {payload['to']}: {payload['subject']}", job["sub_id"], job["id"])
             else:
                 if not self.services.phone:
@@ -183,7 +184,10 @@ class Worker:
         jobs = self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id JOIN subscriptions s ON s.id=j.sub_id "
                               "WHERE j.route IN ('email','own','gmail') AND j.status IN ('waiting','done','unknown') AND s.status IN ('waiting','not_proven') "
                               "AND j.started_at>? ORDER BY j.id DESC", iso(self.store.clock() - timedelta(days=LISTEN_DAYS)))
-        if not jobs or not self.services.mail:
+        if not jobs:
+            return
+        self._read_gmail([j for j in jobs if j["route"] in ("own", "gmail")])
+        if not self.services.mail:
             return
         try:
             inbound = self.services.mail.inbound()
@@ -196,9 +200,31 @@ class Worker:
                     self._judge_reply(job, m, self.services.mail.text(m["id"]))
             self.mail_down = False
         except ServiceError as e:
-            if not self.mail_down:                       # say it once, not every few seconds
-                self.store.log("inbox check failed", "error", str(e))
-            self.mail_down = True
+            self._mail_trouble(e)
+
+    def _mail_trouble(self, err):
+        if not self.mail_down:                           # say it once, not every few seconds
+            self.store.log("inbox check failed", "error", str(err))
+        self.mail_down = True
+
+    def _read_gmail(self, jobs):
+        """The company answers the owner, so with Gmail connected the answer is right there."""
+        gmail = self.services.gmail
+        if not jobs or not gmail or not gmail.address:
+            return
+        try:
+            for i in gmail.replies([_tag(j) for j in jobs if _tag(j)], {j["thread_id"] for j in jobs if j["route"] == "gmail" and j["thread_id"]}):
+                if i in self.own_mail or self.store.one("SELECT 1 FROM proof WHERE external_id=?", i) or any(i == j["external_id"] for j in jobs):
+                    continue
+                m = gmail.read(i)
+                job = next((j for j in jobs if (_tag(j) and _tag(j) in m["subject"].upper()) or (m["thread"] and m["thread"] == j["thread_id"])), None)
+                if checker.address(m["from"]) == gmail.address:
+                    self.own_mail.add(i)                  # what the owner wrote themselves
+                elif job and self.store.sub(job["sub_id"])["status"] in ("waiting", "not_proven"):
+                    self._judge_reply(job, m, m["text"])
+            self.mail_down = False
+        except ServiceError as e:
+            self._mail_trouble(e)
 
     def _judge_reply(self, job, m, text):
         contact, ours = json.loads(job["payload"])["to"], _tag(job)

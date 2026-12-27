@@ -64,16 +64,22 @@ def analyse(charges):
     return {"main": main, "trial": trial, "doubles": doubles, "period": period, "rise": rise}
 
 
+def _told(charges):
+    """A receipt that says "monthly" or "yearly" is enough, even if there is only one."""
+    last = charges[-1]
+    if last["period"]:
+        return {"main": charges, "trial": None, "doubles": [], "period": last["period"], "rise": None}
+
+
 def scan(store):
     """Updates subscriptions and returns new leaks. A leak is reported once."""
     groups = defaultdict(list)
     for c in store.all("SELECT * FROM charges ORDER BY date, id"):
         groups[c["company_key"], c["currency"]].append(c)
-    covered = store.one("SELECT max(end) e FROM statements")["e"]
     new = []
     with store.tx():
         for (key, currency), charges in groups.items():
-            found = analyse(charges)
+            found = analyse(charges) or _told(charges)
             old = store.one("SELECT * FROM subscriptions WHERE company_key=? AND currency=?", key, currency)
             if not found and not old:
                 continue
@@ -90,12 +96,19 @@ def scan(store):
                 store.run("UPDATE subscriptions SET cents=?, period_days=?, last_charge=?, next_bill=? WHERE id=?",
                           last["cents"], period, last["date"], next_bill, sub_id)
             sub = store.sub(sub_id)
-            for kind, k, text in _leaks(sub, found, charges, covered):
+            for kind, k, text in _leaks(sub, found, charges, _covered(store, charges)):
                 if store.run("INSERT OR IGNORE INTO leaks(sub_id,kind,key,text,at) VALUES(?,?,?,?,?)",
                              sub_id, kind, k, text, store.now()).rowcount:
                     store.log("leak found", kind, f"{sub['company']}: {text}", sub_id)
                     new.append({"sub_id": sub_id, "kind": kind, "text": text})
     return new
+
+
+def _covered(store, charges):
+    """The last day Tollbane knows about for this company. Gmail only counts if its receipts arrive there."""
+    mail = (store.get("scan") or {}).get("done_at") if any(c["source"] == "gmail" for c in charges) else None
+    days = [store.one("SELECT max(end) e FROM statements")["e"], (mail or "")[:10]]
+    return max((d for d in days if d), default=None)
 
 
 def _leaks(sub, found, charges, covered):
@@ -138,4 +151,7 @@ def watch_state(store, sub):
     due = (_d(sub["next_bill"]) + timedelta(days=GRACE)).isoformat()
     if covered and covered >= due:
         return f"No new charge in your statement up to {covered}"
+    looked = ((store.get("scan") or {}).get("done_at") or "")[:10]
+    if looked >= due and store.one("SELECT 1 FROM charges WHERE company_key=? AND source='gmail'", sub["company_key"]):
+        return f"No new receipt in your Gmail up to {looked}. A bank statement would confirm it"
     return "Not checked yet. Send me a statement from after " + due
