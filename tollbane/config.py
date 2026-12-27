@@ -26,8 +26,7 @@ class Config:
     vapi_url: str = field(default_factory=lambda: _env("VAPI_URL"))
     vapi_phone_id: str = field(default_factory=lambda: _env("VAPI_PHONE_ID"))
     deepgram_url: str = field(default_factory=lambda: _env("DEEPGRAM_URL"))
-    box_upload_url: str = field(default_factory=lambda: _env("BOX_UPLOAD_URL"))
-    box_folder: str = field(default_factory=lambda: _env("BOX_FOLDER_ID", "0"))
+    box_url: str = field(default_factory=lambda: _env("BOX_URL"))
     claude_url: str = field(default_factory=lambda: _env("CLAUDE_URL"))
     claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-opus-5-6"))
 

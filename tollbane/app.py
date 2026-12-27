@@ -55,6 +55,8 @@ class Tollbane:
         with self.turn:
             self._safely("worker", self.worker.tick)
             self._safely("weekly scan", self._weekly)
+        if getattr(self.home, "owner", None) is self:
+            self.home.care()
 
     def _weekly(self):
         if self.bot.scanner.due():
@@ -82,7 +84,7 @@ class Tollbane:
         while True:
             try:
                 self.tick()
-                if self.busy():
+                if self.busy() or getattr(self.home, "caring", False):
                     keep_awake(self.home)
             except Exception as err:                     # this loop does all the background work, so it must never end
                 print(f"ticker: {type(err).__name__}: {err}", file=sys.stderr)
@@ -269,11 +271,27 @@ def problems(cfg, command):
         yield "TOLLBANE_GUESTS must be practice or live."
 
 
+def _restore():
+    """Brings everything back from Box on a new server. Asks for the recovery code, so it never ends up in a list of commands."""
+    from getpass import getpass
+    from .backup import BackupError, restore
+    from .services import Box
+    cfg = Config()
+    if not cfg.box_url:
+        sys.exit("BOX_URL is missing.")
+    try:
+        print("Restored", restore(Box(cfg.box_url), cfg.data_dir, getpass("Recovery code: ")), "account(s). Start Tollbane as usual.")
+    except (BackupError, ServiceError) as err:
+        sys.exit(str(err))
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else "poll"
     if command == "demo":
         from .demo import run
         return run()
+    if command == "restore":
+        return _restore()
     if command not in ("poll", "serve", "webhook", "mailhook", "poke"):
         return print(__doc__)
     cfg = Config()

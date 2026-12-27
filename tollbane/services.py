@@ -16,9 +16,9 @@ class ServiceError(Exception):
     """sent_maybe is True when the request may have gone through, so it must not be repeated blindly.
     slow is True when they only asked us to slow down."""
 
-    def __init__(self, message, sent_maybe=False, code=0, slow=False):
+    def __init__(self, message, sent_maybe=False, code=0, slow=False, body=b""):
         super().__init__(message)
-        self.sent_maybe, self.code, self.slow = sent_maybe, code, slow
+        self.sent_maybe, self.code, self.slow, self.body = sent_maybe, code, slow, body
 
 
 def call(service, method, url, body=None, headers=None, data=None, timeout=30, raw=False):
@@ -32,11 +32,12 @@ def call(service, method, url, body=None, headers=None, data=None, timeout=30, r
             out = r.read()
     except urllib.error.HTTPError as e:
         try:
-            slow = e.code == 429 or e.code == 403 and bool(re.search(rb"rate_?limit", e.read(), re.I))    # Google says it with 403
+            said = e.read(20_000)
         except (OSError, http.client.HTTPException):
-            slow = False
+            said = b""
+        slow = e.code == 429 or e.code == 403 and bool(re.search(rb"rate_?limit", said, re.I))    # Google says it with 403
         # Never put the URL in the message: a direct Telegram URL contains its token.
-        raise ServiceError(f"{service} answered with error {e.code}", sent_maybe=e.code >= 500, code=e.code, slow=slow) from None
+        raise ServiceError(f"{service} answered with error {e.code}", sent_maybe=e.code >= 500, code=e.code, slow=slow, body=said) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         refused = isinstance(getattr(e, "reason", None), ConnectionRefusedError)
         raise ServiceError(f"{service} did not answer", sent_maybe=not refused) from None
@@ -280,14 +281,58 @@ class PracticeTranscriber:
 
 
 class Box:
-    def __init__(self, url, folder):
-        self.url, self.folder = url.rstrip("/"), folder
+    """Files in the owner's Box. Through Fly.io it can add, replace and read them, but never delete or share."""
 
-    def upload(self, filename, content):
-        data, headers = multipart({"attributes": json.dumps({"name": filename, "parent": {"id": self.folder}})},
-                                  "file", filename, content)
-        out = call("Box", "POST", f"{self.url}/files/content", data=data, headers=headers, timeout=60)
-        return out["entries"][0]["id"]
+    def __init__(self, url):
+        self.url, self.known, self.lock = url.rstrip("/"), {(): "0"}, threading.Lock()
+
+    def folder(self, path):
+        """The id of a folder such as ("Tollbane", "Companies"), made if it isn't there."""
+        path = tuple(_clean(p) for p in path)
+        with self.lock:
+            for n in range(1, len(path) + 1):
+                if path[:n] not in self.known:
+                    try:
+                        self.known[path[:n]] = call("Box", "POST", f"{self.url}/2.0/folders", {"name": path[n - 1], "parent": {"id": self.known[path[:n - 1]]}})["id"]
+                    except ServiceError as err:
+                        self.known[path[:n]] = _taken(err)
+            return self.known[path]
+
+    def put(self, path, name, content):
+        """Adds a file, or replaces the one with that name. Returns its id."""
+        name = _clean(name)
+        try:
+            return self._send("files/content", {"name": name, "parent": {"id": self.folder(path)}}, name, content)
+        except ServiceError as err:
+            return self._send(f"files/{_taken(err)}/content", {"name": name}, name, content)
+
+    def _send(self, where, about, name, content):
+        data, headers = multipart({"attributes": json.dumps(about)}, "file", name, content)
+        return call("Box", "POST", f"{self.url}/upload/{where}", data=data, headers=headers, timeout=90)["entries"][0]["id"]
+
+    def items(self, path):
+        out, folder = [], self.folder(path)
+        while True:
+            got = call("Box", "GET", f"{self.url}/2.0/folders/{folder}/items?limit=1000&offset={len(out)}&fields=name,type")["entries"]
+            out += got
+            if len(got) < 1000:
+                return [i for i in out if i["type"] == "file"]
+
+    def get(self, file_id):
+        return call("Box", "GET", f"{self.url}/2.0/files/{quote(file_id, safe='')}/content", raw=True, timeout=90)
+
+
+def _clean(name):
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", name).strip(" .")[:100] or "Unnamed"
+
+
+def _taken(err):
+    """Box says which file or folder already has that name."""
+    try:
+        there = json.loads(err.body)["context_info"]["conflicts"] if err.code == 409 else None
+        return (there[0] if isinstance(there, list) else there)["id"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise err from None
 
 
 class Services:
@@ -300,7 +345,7 @@ class Services:
             from .gmail import Mailboxes
             self.gmail = Mailboxes(cfg, store)
         self.listen = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None      # voice notes
-        self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
+        self.box = Box(cfg.box_url) if cfg.box_url else None
         if cfg.practice:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()
         else:

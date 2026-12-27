@@ -1,3 +1,4 @@
 pypdf>=6
 anthropic>=2
 segno>=1.6
+cryptography>=44

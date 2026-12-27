@@ -40,6 +40,7 @@ class Bot:
         self.store, self.cfg, self.tg, self.services = store, cfg, telegram, services
         self.worker = None                                # set by app.py
         self.scanner = Scanner(store, cfg, services, self.scanned)
+        self.about = lambda sub: ""                       # set by house.py: what is known about this company
         self.may_listen = lambda: True                    # set by house.py for guests: voice notes cost money too
         self.forget = lambda: None                        # set by house.py: signs the owner out everywhere
 
@@ -289,6 +290,8 @@ class Bot:
     def tips(self, sub):
         """What to know before asking: fees, PayPal, and where the company itself says to cancel."""
         note, page = billing.warning(self.store, sub), billing.where(self.store, sub, self.services.gmail.address if self.services.gmail else "")
+        if self.about(sub):
+            yield f"🧠 {e(self.about(sub))}"
         if note:
             yield f"⚠️ {e(note)}"
         if billing.who(self.store, sub) == "paypal":

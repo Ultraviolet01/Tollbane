@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import checker, evidence, lock, spots
 from .db import iso
@@ -21,6 +21,7 @@ class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
         self.down, self.own_mail = set(), set()
+        self.lesson = lambda *_: None                     # set by house.py: (job, sub, how it ended, days, trick)
 
     def recover(self):
         """On start-up: anything caught mid-send may or may not have gone out, so ask instead of repeating."""
@@ -246,10 +247,21 @@ class Worker:
         self.save_proof(job["sub_id"], job["id"], "email", "email-reply", m["from"], text, verdict, external_id=m["id"])
         if not checker.same_company(m["from"], contact):
             return self.ui.stranger(job, m["from"])       # keep waiting for the real company
+        self._learn(job, {checker.PENDING: "asked", checker.CANCELLED: "cancelled"}.get(verdict.status, "unclear"), judged)
         if verdict.status == checker.PENDING:
             return self.ui.pending(job, verdict)
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
+
+    def _learn(self, job, end, text=None):
+        """Adds to what everybody knows about this company, if we wrote to an address from its own website."""
+        sub = self.store.sub(job["sub_id"])
+        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"].partition("#")[0])
+        if self.cfg.practice or not known or known["added_by"] != "web" or json.loads(job["payload"]).get("to") not in (known["email"], known["phone"]):
+            return
+        asked = datetime.strptime(job["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        days = None if text is None else round((self.store.clock() - asked).total_seconds() / 86400, 1)
+        self.lesson(job, sub, end, days, next((name for name, pattern in checker.TRAPS.items() if re.search(pattern, text or "", re.I)), ""))
 
     def _from_owner(self, job, m, text, judged):
         """Our copy of what the owner sent, or a reply they forwarded."""
@@ -302,7 +314,9 @@ class Worker:
         boxed = None
         if self.services.box:
             try:
-                file_id = self.services.box.upload(name, content)
+                where = ("Tollbane", "Proof", self.store.sub(sub_id)["company"])
+                file_id = self.services.box.put(where, name, content)
+                self.services.box.put(where, name.removesuffix(".zip") + " receipt.html", evidence.receipt(content))
                 boxed = True
                 self.store.log("evidence copied to Box", "ok", f"Box file {file_id}", sub_id)
             except ServiceError as e:
@@ -319,7 +333,8 @@ class Worker:
 
     def _nudge(self):
         cutoff = iso(self.store.clock() - timedelta(days=self.cfg.nudge_days))
-        for job in self.store.all("SELECT j.* FROM jobs j JOIN subscriptions s ON s.id=j.sub_id WHERE j.status='waiting' AND s.status='waiting' AND nudged=0 AND started_at<=?", cutoff):
+        for job in self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id JOIN subscriptions s ON s.id=j.sub_id WHERE j.status='waiting' AND s.status='waiting' AND nudged=0 AND started_at<=?", cutoff):
             self.store.run("UPDATE jobs SET nudged=1 WHERE id=?", job["id"])
             self.store.log("no reply yet", "waiting", f"{self.cfg.nudge_days} days", job["sub_id"], job["id"])
+            self._learn(job, "silent")
             self.ui.silent(job)

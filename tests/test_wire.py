@@ -41,7 +41,9 @@ def world(tmp_path, clock):
                 out = {"status": "ended", "endedReason": "customer-ended-call", "artifact": {"transcript": "AI: hi\nUser: " + SAID, "recordingUrl": "http://rec"}}
             elif p.startswith("/dg/v1/listen"):
                 out = {"results": {"channels": [{"alternatives": [{"transcript": "hi " + SAID}]}]}}
-            elif p == "/box/files/content":
+            elif p == "/box/2.0/folders":
+                out = {"id": f"f{len(seen)}"}
+            elif p == "/box/upload/files/content":
                 out = {"entries": [{"id": "99"}]}
             else:
                 return self.reply(b"{}", 404)
@@ -63,7 +65,7 @@ def world(tmp_path, clock):
     at = f"http://127.0.0.1:{web.server_port}"
     cfg = Config(data_dir=tmp_path / "d", mode="live", owner_id=7, telegram_url=at + "/bot", telegram_file_url=at + "/file",
                  webhook_secret="s" * 20, agentmail_url=at + "/mail", agentmail_inbox="me@agentmail.to", vapi_url=at + "/vapi",
-                 vapi_phone_id="p1", deepgram_url=at + "/dg", box_upload_url=at + "/box")
+                 vapi_phone_id="p1", deepgram_url=at + "/dg", box_url=at + "/box")
     app = Tollbane(cfg, clock=clock)
     n = [0]
 
@@ -105,7 +107,7 @@ def test_live_email_and_call_and_box(world, clock):
     assert a.store.sub(2)["status"] == "cancelled"
     ring = next(json.loads(b) for m, p, b in a.seen if p == "/vapi/call")
     assert ring["customer"]["number"] == "+15555550100" and "AI assistant" in ring["assistant"]["firstMessage"]
-    assert sum(p == "/box/files/content" for _, p, _ in a.seen) == 2
+    assert sum(p == "/box/upload/files/content" for _, p, _ in a.seen) == 4     # a pack and a receipt for each
     assert not a.store.all("SELECT * FROM activity WHERE result='error'")
     assert any(b"sendDocument" in p.encode() and b"receipt.html" in b for _, p, b in a.seen)
 

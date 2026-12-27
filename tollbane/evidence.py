@@ -68,6 +68,12 @@ def build(store, cfg, sub_id, letter=None):
     return f"tollbane-{sub['company_key'].partition('#')[0]}-{sub_id}-{stamp}.zip", out.getvalue()
 
 
+def receipt(pack):
+    """The one-page receipt out of a finished pack."""
+    with zipfile.ZipFile(io.BytesIO(pack)) as z:
+        return z.read("receipt.html")
+
+
 def dispute_letter(store, sub, name):
     # A charge already on its way when they confirmed is not worth disputing.
     limit = (date.fromisoformat(sub["confirmed_at"][:10]) + timedelta(days=GRACE)).isoformat()

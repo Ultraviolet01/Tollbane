@@ -3,6 +3,7 @@
 The owner's keeps its old place on disk. Guests get practice mode unless both the owner's mode
 and TOLLBANE_GUESTS are live, and then they send every email from their own address.
 """
+import hashlib
 import json
 import os
 import threading
@@ -12,7 +13,11 @@ from html import escape
 
 from .accounts import Accounts
 from .ai import AIError
+from .backup import Backup, code_of
+from .db import iso
 from .gmail import Google, Mailboxes
+from .leaks import brand
+from .memory import Memory
 from .services import Mailroom, ServiceError
 
 
@@ -61,7 +66,11 @@ class House:
         if self.mail:
             self.owner.bot.services.mail = self.mail      # everyone shares one inbox, and one look at it
         self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.RLock(), False, ""
-        self.owner.bot.forget = lambda: self.accounts.forget(cfg.owner_id)
+        self.box = self.owner.bot.services.box
+        self.memory, self.backup = Memory(self.accounts, self.box), Backup(self, self.box) if self.box else None
+        self.carer, self.next_care = None, 0
+        self._share(self.owner, cfg.owner_id)
+        self.owner.bot.forget = lambda: self.forget(cfg.owner_id)
         self.held = threading.Event()
 
     # people -------------------------------------------------------------------
@@ -77,14 +86,15 @@ class House:
             if person_id not in self.apps:
                 cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, chat_id=self._chat(person_id),
                               mode="practice" if self.guests_practice else "live",
-                              may_send=False, claude_url="", agentmail_url="", vapi_url="", box_upload_url="")      # the owner's accounts are not for guests
+                              may_send=False, claude_url="", agentmail_url="", vapi_url="", box_url="")      # the owner's accounts are not for guests
                 app = self.build(cfg, self.telegram, self.clock, home=self)
                 if self.mail and not self.guests_practice:
                     app.bot.services.mail = self.mail     # only to read replies: may_send is off
                 if self.ai:
                     app.bot.services.ai = Allowance(self.ai, lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai))
                 app.bot.may_listen = lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai)
-                app.bot.forget = lambda: self.accounts.forget(person_id)
+                app.bot.forget = lambda: self.forget(person_id)
+                self._share(app, person_id)
                 self.apps[person_id] = app
                 if self.running:
                     app.start()
@@ -171,7 +181,7 @@ class House:
             kept = gone.bot.services.gmail.saved
             gone.bot.services.gmail.disconnect(tell_google=False)
             self.accounts.move(person_id, other)
-            gone.bot.forget = lambda: None
+            gone.bot.forget = lambda: self.accounts.note(f"erase:{person_id}", "yes") if self.backup else None
             gone.bot.wipe()
         for k in kept:
             stays.bot.services.gmail.connect(k["email"], k["refresh"])
@@ -288,7 +298,64 @@ class House:
             self.tick()
 
     def busy(self):
-        return any(app.busy() for app in list(self.apps.values()))
+        return any(app.busy() for app in list(self.apps.values())) or self.caring
+
+    # Box ----------------------------------------------------------------------
+
+    def _share(self, app, person_id):
+        """Lets this person's requests add to what everybody knows about companies, without saying whose they were."""
+        app.bot.about = lambda sub: self.memory.about(brand(sub["company_key"].partition("#")[0]))
+
+        def lesson(job, sub, end, days, trick):
+            once = hashlib.sha256(f"{self.accounts.secret()}|{person_id}|{job['id']}".encode()).hexdigest()[:20]
+            self.memory.learn(once, brand(sub["company_key"].partition("#")[0]), sub["company"], job["route"], end, days, trick)
+        app.worker.lesson = lesson
+
+    @property
+    def caring(self):
+        return bool(self.carer and self.carer.is_alive())
+
+    def forget(self, person_id):
+        self.accounts.forget(person_id)
+        if self.backup:
+            self.accounts.note(f"erase:{person_id}", "yes")
+            self.next_care = 0
+
+    def care(self, background=True):
+        """Keeps Box up to date: what was erased, what was learned, and the daily backup. Called every few seconds."""
+        if not self.box or self.busy() or time.monotonic() < self.next_care:
+            return
+        self.next_care = time.monotonic() + 600           # also how long to wait after trouble
+        self.carer = threading.Thread(target=self._care, daemon=True)
+        self.carer.start()
+        if not background:
+            self.carer.join()
+
+    def _care(self):
+        now = iso(self.accounts.clock())
+        try:
+            for name in self.accounts.notes("erase:"):
+                self.backup.forget(int(name[6:]))
+                self.accounts.note(name, "")
+            self.memory.fetch()
+            self.memory.send()
+            last = json.loads(self.accounts.note("backup") or "{}")
+            if last.get("at", "")[:10] != now[:10]:
+                sent = self.backup.run()
+                self.accounts.note("backup", json.dumps({"at": now}))
+                self.owner.store.log("backup saved to Box", "ok", f"{sent} locked file{'s' if sent != 1 else ''}")
+            self.accounts.note("backup trouble", "")
+        except Exception as err:                          # Box being away must not stop anything else
+            if not self.accounts.note("backup trouble"):
+                self.owner.store.log("backup saved to Box", "error", str(err) if isinstance(err, ServiceError) else type(err).__name__)
+            self.accounts.note("backup trouble", now)
+
+    def backup_state(self):
+        """(day of the last backup, whether something is wrong), for the owner's settings. None without Box."""
+        return (json.loads(self.accounts.note("backup") or "{}").get("at", ""), bool(self.accounts.note("backup trouble"))) if self.backup else None
+
+    def recovery_code(self):
+        return code_of(self.backup.key) if self.backup else ""
 
     def hold(self, seconds=60):
         """Returns when nobody's job is running, or when the time is up."""

@@ -181,7 +181,7 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
-        ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"),  ("POST", "/logout", "logout"))]
+        ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
 
     # What still works before Gmail is connected.
     OPEN = {"connect", "logout", "erase", "wipe", "export", "setup", "save_setup"}
@@ -519,7 +519,7 @@ class Room:
             return self.inside("Overview", "Cancel " + sub["company"], pages.store(sub, billing.STORES[store], note, self.token), 800, notice, code)
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
-        extra = {"note": note, "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
+        extra = {"note": note, "about": self.bot.about(sub), "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
                  "place": billing.where(self.store, sub, self.bot.services.gmail.address if self.bot.services.gmail else "")}
         body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address, **extra)
         return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
@@ -653,7 +653,15 @@ class Room:
         last = self.store.one("SELECT * FROM statements ORDER BY end DESC")
         return self.inside("Settings", "Settings", pages.settings(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token,
                            self.bot.gmails, self.cfg.max_gmails, self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id,
-                           (self.store.get("weekly", True), self.bot.scanner.next_day()) if self._can_scan() else None), 800)
+                           (self.store.get("weekly", True), self.bot.scanner.next_day()) if self._can_scan() else None,
+                           self.house.backup_state() if self.person["id"] == self.house.cfg.owner_id else None), 800)
+
+    def recovery(self):
+        """The owner's code for opening the backups."""
+        if self.person["id"] != self.house.cfg.owner_id or not self.house.backup:
+            return missing()
+        self.store.log("recovery code shown")
+        return self.inside("Settings", "Recovery code", pages.recovery(self.house.recovery_code()), 640)
 
     # the owner's set-up page --------------------------------------------------
 

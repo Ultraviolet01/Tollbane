@@ -19,6 +19,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL,
   telegram_id INTEGER, email TEXT NOT NULL DEFAULT '', google_id TEXT);
 CREATE TABLE IF NOT EXISTS googles(google_id TEXT PRIMARY KEY, person_id INTEGER NOT NULL, email TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notes(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lessons(once TEXT PRIMARY KEY, company_key TEXT NOT NULL, company TEXT NOT NULL, way TEXT NOT NULL, end TEXT NOT NULL,
+  days REAL, tricks TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS signins(
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, number INTEGER NOT NULL, state TEXT NOT NULL,
   person_id INTEGER, name TEXT, username TEXT, expires_at TEXT NOT NULL, link_to INTEGER);
@@ -132,6 +135,48 @@ class Accounts:
     def forget(self, person_id):
         for table, column in (("people", "id"), ("sessions", "person_id"), ("signins", "person_id"), ("signins", "link_to"), ("google_starts", "person_id"), ("googles", "person_id")):
             self._run(f"DELETE FROM {table} WHERE {column}=?", person_id)
+
+    # shared by everybody ------------------------------------------------------
+
+    def note(self, name, value=None):
+        """Reads a small setting, or saves it."""
+        if value is None:
+            row = self._one("SELECT value FROM notes WHERE name=?", name)
+            return row["value"] if row else ""
+        self._run("INSERT INTO notes VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", name, value)
+
+    def notes(self, start):
+        with self.lock:
+            return [r["name"] for r in self.conn.execute("SELECT name FROM notes WHERE substr(name,1,?)=? AND value!=''", (len(start), start))]
+
+    def secret(self):
+        """Scrambles job numbers, so what is shared can't be traced back."""
+        with self.lock:
+            if not self.note("secret"):
+                self.note("secret", secrets.token_hex(16))
+            return self.note("secret")
+
+    def lesson(self, once, key, company, way, end, days, trick):
+        """How one request went. Later news about the same request changes its line."""
+        with self.lock:
+            old = self._one("SELECT * FROM lessons WHERE once=?", once)
+            tricks = {t for t in [*(old["tricks"].split("|") if old else []), trick] if t}
+            days = old["days"] if old and old["days"] is not None else days
+            new = (key, company, way, end, days, "|".join(sorted(tricks)))
+            if not old or new != tuple(old)[1:7]:
+                self._run("INSERT INTO lessons VALUES(?,?,?,?,?,?,?,0) ON CONFLICT(once) DO UPDATE SET company_key=excluded.company_key, company=excluded.company, way=excluded.way, "
+                          "end=excluded.end, days=excluded.days, tricks=excluded.tricks, sent=0", once, *new)
+
+    def lessons(self, key=None):
+        with self.lock:
+            return self.conn.execute("SELECT * FROM lessons" + (" WHERE company_key=?" if key else "") + " ORDER BY rowid", (key,) if key else ()).fetchall()
+
+    def unsent(self):
+        with self.lock:
+            return [r["company_key"] for r in self.conn.execute("SELECT DISTINCT company_key FROM lessons WHERE sent=0")]
+
+    def sent(self, key):
+        self._run("UPDATE lessons SET sent=1 WHERE company_key=?", key)
 
     # signing in ---------------------------------------------------------------
 

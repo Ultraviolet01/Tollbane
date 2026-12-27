@@ -306,7 +306,7 @@ def test_everyone_has_their_own_room(house):
 
 
 def test_guests_never_get_live_mode_or_the_owners_box(tmp_path, clock):
-    h = House(Config(data_dir=tmp_path / "d", mode="live", owner_id=OWNER, signups="open", box_upload_url="http://box", agentmail_url="http://m", agentmail_inbox="a@b"), Telegram(quiet=True), clock)
+    h = House(Config(data_dir=tmp_path / "d", mode="live", owner_id=OWNER, signups="open", box_url="http://box", agentmail_url="http://m", agentmail_inbox="a@b"), Telegram(quiet=True), clock)
     from tollbane.services import AgentMail, PracticeMail
     guest = h.app(ADA)
     assert guest.cfg.practice and not guest.bot.services.box and isinstance(guest.bot.services.mail, PracticeMail)

@@ -313,7 +313,7 @@ def store(sub, shop, note, token):
 <div>{press(f"It’s not through {who}", f"/sub/{i}/direct", token, "text", busy="Looking up…")}</div>'''
 
 
-def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False):
+def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False, about=""):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -358,7 +358,7 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
              + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>' + after)
     check = f'<strong>Is this your {name}?</strong> Other companies may share the name. ' if web else ""
-    return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div>{careful(note)}<ul class="col g12">{items}</ul>
+    return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div>{f'<p class="band row g12 p17">{icon("history", 21)}<span class="fill">{e(about)}</span></p>' if about else ""}{careful(note)}<ul class="col g12">{items}</ul>
 <details class="note"{"" if practice or known.get("email") else " open"}><summary style="cursor:pointer">{check}<u>{"Use a different contact" if practice or known.get("email") else "Add their support email"}</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
 <label class="field" style="flex:1 1 260px"><span class="sr">Email address, or phone number starting with +</span><input name="contact" required maxlength="200" placeholder="Email, or phone starting with +"></label><button class="btn">Use this</button></form></details>'''
 
@@ -541,7 +541,7 @@ def history(days, intact):
 <p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
 
 
-def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None):
+def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None, backup=None):
     def row(ic, title, badge, text, *buttons):
         return f'<li class="item">{tint(ic)}<div style="flex:1 1 240px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{title}</h2>{badge}</div><p class="p any">{text}</p></div><div class="acts">{"".join(buttons)}</div></li>'
     on = pill("yes", "Connected")
@@ -564,12 +564,20 @@ def settings(person, last, box, profile, token, gmails, most, google, telegram, 
     more = (look + row("check", "Your details", "", f'{e(profile["name"])}, {e(profile["email"])}' if profile else "The name and email companies know you by", link("Change" if profile else "Add", "/account", "white"))
             + row("file", "Bank statement", "", f"Covers up to {day(last['end'], True)}. The file wasn’t kept" if last else "Catches payments that never sent a receipt", link("Send one", "/add", "white"))
             + (row("lock", "Evidence copies", pill("yes", "On"), "Every receipt is also saved to your Box") if box else "")
+            + (row("file", "Backup", pill("no", "Needs a look") if backup[1] else pill("yes", "On"), (f"Last copy {day(backup[0])}, " if backup[0] else "The first copy is on its way, ") + "locked, in your Box. Keep the recovery code somewhere safe",
+                   press("Show code", "/recovery", token, "white")) if backup else "")
             + row("history", "History", "", "Everything Tollbane did, in order", link("Open", "/history", "white")))
     setup = f'<p class="s">You own this Tollbane. <a href="/setup">Gmail set-up</a></p>' if owner and google else ""
     return f'''{two("Your", "<em>settings.</em>")}<section class="col g12"><h2 class="sm">Connected</h2><ul class="col g12">{mail}{chat}</ul></section><section class="col g12"><h2 class="sm">Everything else</h2><ul class="col g12">{more}</ul></section>
 <div>{press("Sign out", "/logout", token, "white")}</div>{setup}<section class="band col g16 start" style="padding:clamp(24px,3.4vw,38px)">{two("Leaving?", "<em>One button.</em>", "sm", "h2")}
 <p class="p p17">No call, no survey, no offers. Your account, history and evidence are erased straight away, so download anything you want to keep first.</p>
 <div class="wrapf g12">{link("Erase everything", "/erase", "danger", "trash")}{link("Download my data", "/export", "white", "download")}</div></section>'''
+
+
+def recovery(code):
+    return f'''{back("Settings", "/settings")}<div class="col g16">{two("Your recovery", "<em>code.</em>")}<p class="p p17">If this server is ever lost, this code opens the backups in your Box. Without it nobody can, not even you.</p></div>
+<div class="card pad"><p class="any" style="font:500 19px/1.7 ui-monospace,monospace;user-select:all">{e(code)}</p></div>
+<p class="note">Write it down or keep it in a password manager. Don’t send it to anyone, and don’t save it in Box.</p>'''
 
 
 def setup(token, site, saved):
@@ -610,9 +618,9 @@ def privacy(practice, gmail):
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note also goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web. Company replies may go there for a second check.</li>
-<li>A PDF that can’t be read the simple way also goes to Anthropic, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li></ul>{google}
+<li>A PDF that can’t be read the simple way also goes to Anthropic, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>Once a day a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
-<h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
+<h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away, and your locked copy is overwritten. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 
 
 # the front page --------------------------------------------------------------------------------------

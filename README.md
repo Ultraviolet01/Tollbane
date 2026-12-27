@@ -19,7 +19,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
 5. It emails or phones the company. **Stop** works until the email leaves, and during a call.
 6. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
-7. You get an evidence pack, with a copy in Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
+7. You get an evidence pack, and the owner's is copied to Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
 
 ## The website
 
@@ -27,6 +27,8 @@ It runs in the same program as the bot, so both show the same thing and use the 
 
 - **Signing in:** by connecting Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
 - **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
+- **Box** does three jobs. **Proof:** the owner's receipts and evidence, one folder for each company. **Memory:** how each company behaved (which way worked, how long it took, what tricks it tried), shared between everybody without names, emails or prices. **Backup:** a locked copy of every account, once a day. Box can't read it, and only the owner's recovery code (in Settings) opens it.
+- **A new server:** set `BOX_URL`, run `python -m tollbane restore` and type the recovery code.
 - **Voice notes:** in Telegram you can say “cancel my Netflix”. Deepgram turns it into words, and plain code matches the company. A voice note can start a request, but never approve one.
 - **More than one Gmail:** each person can connect up to 3 (`TOLLBANE_GMAILS`). The same company on two of them stays two subscriptions, and each request leaves from the Gmail that's on that account.
 - **The first scan** starts by itself, and then once a week. It also looks right after a cancelled subscription would have charged you. "Scan Gmail" on the website or `/scan` in Telegram looks at once, and the weekly scan can be turned off in Settings.
