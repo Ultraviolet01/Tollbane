@@ -20,7 +20,7 @@ def _tag(job):
 class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
-        self.mail_down, self.own_mail = False, set()
+        self.down, self.own_mail = set(), set()
 
     def recover(self):
         """On start-up: anything caught mid-send may or may not have gone out, so ask instead of repeating."""
@@ -200,33 +200,37 @@ class Worker:
                             or (_tag(j) and _tag(j) in m["subject"].upper())), None)
                 if job and self.store.sub(job["sub_id"])["status"] in ("waiting", "not_proven"):
                     self._judge_reply(job, m, self.services.mail.text(m["id"]))
-            self.mail_down = False
+            self.down.discard("inbox")
         except ServiceError as e:
-            self._mail_trouble(e)
+            self._mail_trouble(e, "inbox")
 
-    def _mail_trouble(self, err):
-        if not self.mail_down:                           # say it once, not every few seconds
+    def _mail_trouble(self, err, which):
+        if which not in self.down:                       # say it once, not every few seconds
             self.store.log("inbox check failed", "error", str(err))
-        self.mail_down = True
+        self.down.add(which)
 
     def _read_gmail(self, jobs):
         """The company answers the owner, so with Gmail connected the answer is right there."""
-        gmail = self.services.gmail
-        if not jobs or not gmail or not gmail.address:
-            return
+        mine = self.services.gmail.addresses if jobs and self.services.gmail else []
+        for gmail in self.services.gmail.boxes if mine else []:
+            ours = [j for j in jobs if json.loads(j["payload"]).get("from", gmail.address) == gmail.address]       # sent from here, or by hand from anywhere
+            if ours:
+                self._read_box(gmail, ours, mine)
+
+    def _read_box(self, gmail, jobs, mine):
         try:
             for i in gmail.replies([_tag(j) for j in jobs if _tag(j)], {j["thread_id"] for j in jobs if j["route"] == "gmail" and j["thread_id"]}):
                 if i in self.own_mail or self.store.one("SELECT 1 FROM proof WHERE external_id=?", i) or any(i == j["external_id"] for j in jobs):
                     continue
                 m = gmail.read(i)
                 job = next((j for j in jobs if (_tag(j) and _tag(j) in m["subject"].upper()) or (m["thread"] and m["thread"] == j["thread_id"])), None)
-                if checker.address(m["from"]) == gmail.address:
+                if checker.address(m["from"]) in mine:
                     self.own_mail.add(i)                  # what the owner wrote themselves
                 elif job and self.store.sub(job["sub_id"])["status"] in ("waiting", "not_proven"):
                     self._judge_reply(job, m, m["text"])
-            self.mail_down = False
+            self.down.discard(gmail.address)
         except ServiceError as e:
-            self._mail_trouble(e)
+            self._mail_trouble(e, gmail.address)
 
     def _judge_reply(self, job, m, text):
         contact, ours = json.loads(job["payload"])["to"], _tag(job)

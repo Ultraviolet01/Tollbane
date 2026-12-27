@@ -148,7 +148,7 @@ class Bot:
         for sub_id, items in groups.items():
             sub = self.store.sub(sub_id)
             items.sort(key=lambda f: order.index(f["kind"]))
-            text = f"<b>{e(sub['company'])}</b>\n" + "\n".join(f"{ICONS[f['kind']]} It {e(f['text'])}" for f in items)
+            text = f"<b>{e(sub['company'])}</b>{f' · {e(self.on(sub))}' if self.on(sub) else ''}\n" + "\n".join(f"{ICONS[f['kind']]} It {e(f['text'])}" for f in items)
             if items[0]["kind"] == "after_cancel":
                 self.say(text, [[b("📁 Prepare a dispute", f"dispute:{sub_id}")], [b("It's fine", f"keep:{sub_id}")]])
             else:
@@ -249,6 +249,19 @@ class Bot:
         billing.not_store(self.store, sub)
         self._cancel(sub)
 
+    @property
+    def gmails(self):
+        return self.services.gmail.addresses if self.services.gmail else []
+
+    def senders(self, sub):
+        """The Gmails a request could come from: the one the subscription belongs to, or all of them if nobody knows."""
+        box = billing.box(self.store, sub)
+        return [box] if box in self.gmails else self.gmails
+
+    def on(self, sub):
+        """Which Gmail it belongs to, for people with more than one."""
+        return billing.box(self.store, sub) if len(self.gmails) > 1 else ""
+
     def routes(self):
         """The ways to ask that work right now, best first."""
         if self.cfg.practice:
@@ -262,7 +275,7 @@ class Bot:
         return self.routes()[0][0]
 
     def company(self, sub):
-        return self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        return self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"].partition("#")[0])
 
     def look_up(self, sub):
         """Searches the company's own site. Only a suggestion: nothing is sent without the owner's yes."""
@@ -276,7 +289,7 @@ class Bot:
         self.store.log("contact search", "found" if found else "nothing", ", ".join(f"{k}: {v}" for k, v in found.items()), sub["id"])
         if not found:
             return None
-        self.store.run("INSERT INTO companies(company_key,email,phone,url,cancel_url,added_by) VALUES(?,?,?,?,?,'web')", sub["company_key"],
+        self.store.run("INSERT INTO companies(company_key,email,phone,url,cancel_url,added_by) VALUES(?,?,?,?,?,'web')", sub["company_key"].partition("#")[0],
                        found.get("email"), found.get("phone"), found.get("page"), found.get("cancel_page"))
         return self.company(sub)
 
@@ -284,9 +297,13 @@ class Bot:
         self._ask("contact_any", sub["id"], f"Send me the email address, or the phone number starting with + and the country code, "
                   f"from {e(sub['company'])}'s official site.")
 
-    def _route(self, sub, route):
+    def _route(self, sub, route, number=""):
         if route not in dict(self.routes()):
             return
+        if route == "gmail" and len(self.senders(sub)) > 1:
+            if not number.isdigit() or int(number) >= len(self.gmails):
+                return self.say(f"Which of your addresses is on the <b>{e(sub['company'])}</b> account?", [[b(a[:40], f"route:{sub['id']}:gmail:{i}")] for i, a in enumerate(self.gmails)])
+            self.belongs(sub, self.gmails[int(number)])
         known, field = self.company(sub), "email" if route in ("own", "gmail") else route
         if known and known[field]:
             return self._propose(sub, "cancel", route, known[field])
@@ -295,9 +312,14 @@ class Bot:
         self._ask(f"contact_{route}", sub["id"], f"Send me the {'email address' if field == 'email' else 'phone number, starting with + and the country code'} "
                   f"from {e(sub['company'])}'s official site.")
 
+    def belongs(self, sub, address):
+        """The person says which Gmail is on the account."""
+        if address in self.gmails and not billing.box(self.store, sub):
+            billing.owner_key(self.store, sub["company_key"], address, self.store.clock().date())
+
     def remember(self, sub, route, value):
         self.store.run(f"INSERT INTO companies(company_key,{route},added_by) VALUES(?,?,'owner') "
-                       f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}, added_by='owner'", sub["company_key"], value)
+                       f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}, added_by='owner'", sub["company_key"].partition("#")[0], value)
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
@@ -308,20 +330,23 @@ class Bot:
             name = billing.STORES[store][0]
             raise lock.Locked(f"{name} takes the payments for {sub['company']}, so only {name} can stop them. Nothing was sent.")
         who = self.store.get("profile")
-        payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": who["email"],
+        box, sender = billing.box(self.store, sub), next(iter(self.senders(sub)), "")
+        # Their own details come first, unless it was found in another of their Gmails: then that one is on the account.
+        account = box if box and (len(self.gmails) > 1 and who["email"].lower() in self.gmails or box != (self.gmails or [box])[0]) else who["email"]
+        payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": account,
                    "cents": sub["cents"], "currency": sub["currency"]}
         if route in ("email", "own", "gmail"):
             tag = "TB-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
             # With Gmail connected the reply is easy to find. Without it, a copy to Tollbane's own inbox is.
             inbox = self.cfg.agentmail_inbox if route == "own" and self.services.mail and not (self.services.gmail and self.services.gmail.address) else ""
-            payload |= {"tag": tag, **({"cc": inbox} if inbox else {}), **({"from": self.services.gmail.address} if route == "gmail" else {})}
+            payload |= {"tag": tag, **({"cc": inbox} if inbox else {}), **({"from": sender} if route == "gmail" else {})}
             follow = action == "followup"
             payload["subject"] = (f"Written confirmation needed: {sub['company']} cancellation [{tag}]" if follow
                                   else f"Please cancel my {sub['company']} subscription [{tag}]")
             payload["body"] = (
                 f"Hello,\n\n" + (f"I asked you to cancel my {sub['company']} subscription. The answer didn't clearly confirm it.\n\n" if follow
                                  else f"Please cancel my {sub['company']} subscription and stop all future charges.\n\n")
-                + f"Name: {who['name']}\nAccount email: {who['email']}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
+                + f"Name: {who['name']}\nAccount email: {account}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
                 "2. A reference number\n3. The date it ends\n\nI don't want a pause, a discount or a different plan. If there is a fee, "
                 "please tell me before doing anything.\n\n"
                 + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "")
@@ -530,7 +555,7 @@ class Bot:
 
     def _noticed(self, seen):
         for s in seen[:10]:
-            self.say(f"{SPOTS[s['kind']]} <b>{e(s['company'])}</b>\n{e(self.spot_line(s))}", [[b("✂️ Cancel it", f"spotcancel:{s['id']}"), b("👍 Keep", f"spotkeep:{s['id']}")]])
+            self.say(f"{SPOTS[s['kind']]} <b>{e(s['company'])}</b>{f' · {e(self.on(s))}' if self.on(s) else ''}\n{e(self.spot_line(s))}", [[b("✂️ Cancel it", f"spotcancel:{s['id']}"), b("👍 Keep", f"spotkeep:{s['id']}")]])
         if len(seen) > 10:
             self.say(f"And {len(seen) - 10} more. They are all on your Overview page.")
 
@@ -550,7 +575,7 @@ class Bot:
         for s in subs:
             state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
             watch = leaks.watch_state(self.store, s)
-            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
+            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}{f' · {e(self.on(s))}' if self.on(s) else ''}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
         rows = [[b(f"✂️ Cancel {s['company']}"[:40], f"cancel:{s['id']}")] for s in subs if s["status"] in ("active", "keep", "unsure", "not_proven")]
         if subs:
             self.say("\n".join(lines), rows[:20])
@@ -625,7 +650,7 @@ class Bot:
             if job["route"] == "gmail" and job["message_id"]:
                 self._edit(job["message_id"], f"✉️ Email sent to <b>{self._name(job)}</b> from your Gmail.\n<b>Sent doesn't mean cancelled yet.</b>")
             if self.services.gmail and self.services.gmail.address:
-                return None if job["route"] == "gmail" and job["message_id"] else self.say(f"👀 I'm watching your Gmail for an answer from <b>{self._name(job)}</b>.")
+                return None if job["route"] == "gmail" and job["message_id"] else self.say(f"👀 I'm watching your Gmail{'s' if len(self.gmails) > 1 else ''} for an answer from <b>{self._name(job)}</b>.")
             inbox = self.services.mail and self.cfg.agentmail_inbox
             return self.say(f"👀 I'm waiting for <b>{self._name(job)}</b> to answer.\n" + (f"If they reply only to you, forward it to <code>{e(inbox)}</code>, or paste it here." if inbox
                             else "When they reply, paste it here and I'll check it."), [[b("Paste their reply", f"paste:{job['sub_id']}")]])

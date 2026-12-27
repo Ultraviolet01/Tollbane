@@ -276,8 +276,11 @@ def save(store, st):
     with store.tx():
         before = store.one("SELECT count(*) c FROM charges")["c"]
         for r in st.rows:                                 # the bank's line replaces a receipt for the same payment
-            store.run("DELETE FROM charges WHERE source='gmail' AND company_key=? AND currency=? AND cents=? AND abs(julianday(date)-julianday(?))<=4",
-                      r.key, r.currency, r.cents, r.date)
+            gone = store.run("DELETE FROM charges WHERE source='gmail' AND company_key=? AND currency=? AND cents=? AND abs(julianday(date)-julianday(?))<=4",
+                             r.key, r.currency, r.cents, r.date).rowcount
+            if not gone and store.one("SELECT 1 FROM charges WHERE substr(company_key,1,?)=? AND currency=? AND cents=? AND abs(julianday(date)-julianday(?))<=4",
+                                      len(r.key) + 1, r.key + "#", r.currency, r.cents, r.date):
+                continue                                  # it belongs to the same company on another Gmail, which has its receipt
             store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint) "
                       "VALUES(?,?,?,?,?,?,?)", r.date, r.key, r.company, r.raw, r.cents, r.currency, r.fingerprint)
         store.run("INSERT INTO statements(start,end,rows,skipped,at) VALUES(?,?,?,?,?)",

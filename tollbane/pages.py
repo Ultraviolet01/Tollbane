@@ -164,7 +164,7 @@ def connect(token):
 
 
 def google_problem(how, signed_in):
-    text = {"boxes": ("Both boxes", "are needed.", "Google showed two boxes, for reading and for sending. Tollbane needs both to work."),
+    text = {"full": ("That’s the most", "you can connect.", "Remove one of your Gmails in Settings first, then add this one."), "boxes": ("Both boxes", "are needed.", "Google showed two boxes, for reading and for sending. Tollbane needs both to work."),
             "taken": ("That Gmail is", "already used.", "It belongs to another Tollbane account. Choose a different one, or sign in with it instead."),
             "closed": ("Not open", "just yet.", "Tollbane is being tested, so only invited people can sign in.")}.get(
                 how, ("Nothing was", "connected.", "Google’s page was closed, or it took too long."))
@@ -230,10 +230,11 @@ def add(token, first):
     return f'{back()}{body}'
 
 
-def found(info, subs, currency, others, spotted=()):
+def found(info, subs, currency, others, spotted=(), more_mail=False):
     note = "".join(f'<p class="note">{e(n)}</p>' for n in info["notes"])
     read = (f'Checked {info["emails"]} emails. Only the company, price and date are kept.' if "emails" in info
             else f'Read {info["rows"]} payments, {day(info["start"])} to {day(info["end"], True)}. The file wasn’t kept.')
+    read += ' <a href="/google?next=/settings">Add another Gmail</a>' if more_mail else ""
     more = ""
     if spotted:
         rows = "".join(f'<li class="row g16" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br><span class="p">{e(line)}</span></span></li>'
@@ -262,7 +263,7 @@ def home(data, token):
     else:
         when = {"running": "Scanning now…", "done": f'Last scan {day(scan.get("done_at") or "2000-01-01")}, {scan.get("read", 0)} new emails checked' + (f". Next one {day(scan["next"].isoformat())}" if scan.get("next") else "")}.get(scan.get("state"), "The last scan stopped early" if scan else "Not scanned yet")
         go = link("See progress", "/scan", "white") if scan.get("state") == "running" else press("Scan now", "/scan", token, "white", "search", busy="Starting…")
-        look = f'''<div class="item">{tint("mail")}<div class="fill"><h2 class="h3">Your Gmail</h2><p class="s">{when}</p></div><div class="acts">{go}{link("Add a statement", "/add", "text")}</div></div>'''
+        look = f'''<div class="item">{tint("mail")}<div class="fill"><h2 class="h3">Your {f"{data["gmails"]} Gmails" if data["gmails"] > 1 else "Gmail"}</h2><p class="s">{when}</p></div><div class="acts">{go}{link("Add a statement", "/add", "text")}</div></div>'''
     if not data["any"]:
         return f'''{two("Nothing to look at", "<em>just yet.</em>", "l")}<p class="lead" style="font-size:19px;max-width:44ch">Tollbane hasn’t found anything you pay for regularly. Scan again after your next receipt, or send a bank statement.</p>{look}'''
     decide, n = data["decide"], len(data["decide"])
@@ -312,7 +313,7 @@ def store(sub, shop, note, token):
 <div>{press(f"It’s not through {who}", f"/sub/{i}/direct", token, "text", busy="Looking up…")}</div>'''
 
 
-def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None):
+def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -327,10 +328,10 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
 
     can = dict(routes)
 
-    def option(ic, route, label, value, small, main):
+    def option(ic, route, label, value, small, main, **more):
         if route not in can or not (value or practice):
             return ""
-        button = press("Choose", f"/sub/{i}/route", token, "" if main else "white", route=route)
+        button = press("Choose", f"/sub/{i}/route", token, "" if main else "white", route=route, **more)
         return (f'<li class="item{" gold" if main else ""}">{tint(ic, main)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">{label}</h2>'
                 f'<p class="any">{e(value or "Practice company")}</p><p class="s">{small}</p></div>{button}</li>')
     page = known.get("cancel_url") or ""
@@ -344,7 +345,11 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
                   + f'</div>{link("Open page" if called else "Open email", theirs, "white", attrs='target="_blank" rel="noopener noreferrer"')}</li>')
     after = (f'<li class="item">{tint("lock")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Then stop it in PayPal too</h2><p>{paypal[2]}</p><p class="s">PayPal takes these payments. Ask {name} to cancel first</p></div>'
              + link("Open PayPal", paypal[1], "white", attrs='target="_blank" rel="noopener noreferrer"') + "</li>") if paypal else ""
-    items = (offer + option("mail", "gmail", "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
+    if len(senders) > 1:                                  # nobody knows which one is on the account
+        mine = "".join(option("mail", "gmail", f"Send from {e(a)}", known.get("email"), seen + "Choose the address that’s on your account", n == 0, sender=a) for n, a in enumerate(senders))
+    else:
+        mine = option("mail", "gmail", f"Send from {e(senders[0])}" if many and senders else "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
+    items = (offer + mine
              + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
                       seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
@@ -536,13 +541,15 @@ def history(days, intact):
 <p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
 
 
-def settings(person, last, box, profile, token, gmail, google, telegram, owner, weekly=None):
+def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None):
     def row(ic, title, badge, text, *buttons):
         return f'<li class="item">{tint(ic)}<div style="flex:1 1 240px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{title}</h2>{badge}</div><p class="p any">{text}</p></div><div class="acts">{"".join(buttons)}</div></li>'
     on = pill("yes", "Connected")
     who = f'@{e(person["username"])}' if person["username"] else "Your chat with the bot"
-    if gmail:
-        mail = row("mail", "Gmail", on, f"{e(gmail)}. Reads receipts and replies, and sends only after your yes", link("Change", "/google?next=/settings", "white"))
+    if gmails:
+        mail = "".join(row("mail", e(a), on, "Reads receipts and replies, and sends only after your yes", press("Remove", "/gmail/remove", token, "text", email=a) if len(gmails) > 1 else "") for a in gmails)
+        mail += (row("mail", "Another Gmail?", "", f"You can connect up to {most}, if some of your subscriptions use a different address", link("Add", "/google?next=/settings", "white")) if len(gmails) < most
+                 else f'<li class="p">You’ve connected {most} Gmails, which is the most. Remove one to add another. What it found stays.</li>')
     elif google:
         mail = row("mail", "Gmail", "", "Finds what you pay for, and sends what you approve", link("Connect", "/google", ""))
     else:
@@ -595,7 +602,7 @@ def message(first, second, text, button="Go home", href="/"):
 def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
 <li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt”, “subscription” and “trial”. It keeps the company, price and date of your subscriptions, trials and plans, not the emails. It also notes who takes the payment, whether an email mentions a fee, and where the company says to cancel. A link with a private code in it isn’t saved.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
-<li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>
+<li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. You can connect more than one Gmail. Removing one, or erasing your account, deletes them and tells Google to cancel the permission.</li>
 <li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}

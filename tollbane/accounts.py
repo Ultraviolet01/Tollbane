@@ -18,6 +18,7 @@ from .db import iso
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL,
   telegram_id INTEGER, email TEXT NOT NULL DEFAULT '', google_id TEXT);
+CREATE TABLE IF NOT EXISTS googles(google_id TEXT PRIMARY KEY, person_id INTEGER NOT NULL, email TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS signins(
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, number INTEGER NOT NULL, state TEXT NOT NULL,
   person_id INTEGER, name TEXT, username TEXT, expires_at TEXT NOT NULL, link_to INTEGER);
@@ -53,6 +54,7 @@ class Accounts:
         self._add("signins", link_to="INTEGER")
         self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_telegram ON people(telegram_id)")
         self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_google ON people(google_id)")
+        self.conn.execute("INSERT OR IGNORE INTO googles SELECT google_id, id, email FROM people WHERE google_id IS NOT NULL")
 
     def _add(self, table, **columns):
         have = {c["name"] for c in self.conn.execute(f"PRAGMA table_info({table})")}
@@ -86,7 +88,8 @@ class Accounts:
         return self._one("SELECT * FROM people WHERE telegram_id=?", telegram_id)
 
     def by_google(self, google_id):
-        return self._one("SELECT * FROM people WHERE google_id=?", google_id)
+        """Any of their Google accounts signs them in."""
+        return self._one("SELECT p.* FROM googles g JOIN people p ON p.id=g.person_id WHERE g.google_id=?", google_id)
 
     def join(self, telegram_id, name, username):
         """Someone came in through Telegram. Their Telegram ID is also their number here."""
@@ -98,10 +101,20 @@ class Accounts:
         """Someone came in through Google. Their number is negative, so it is never mistaken for a Telegram ID."""
         person_id = -(secrets.randbelow(2 ** 50) + 1)
         self._run("INSERT INTO people(id,name,username,joined_at,email,google_id) VALUES(?,?,'',?,?,?)", person_id, name[:80] or "You", self._now(), email, google_id)
+        self._run("INSERT INTO googles VALUES(?,?,?)", google_id, person_id, email)
         return person_id
 
     def set_google(self, person_id, google_id, email):
-        self._run("UPDATE people SET google_id=?, email=? WHERE id=?", google_id, email, person_id)
+        """Adds a Google account. The first one is the main one."""
+        with self.lock:
+            self._run("INSERT INTO googles VALUES(?,?,?) ON CONFLICT(google_id) DO UPDATE SET person_id=excluded.person_id, email=excluded.email", google_id, person_id, email)
+            self._run("UPDATE people SET google_id=?, email=? WHERE id=? AND (google_id IS NULL OR google_id=?)", google_id, email, person_id, google_id)
+
+    def drop_google(self, person_id, email):
+        with self.lock:
+            self._run("DELETE FROM googles WHERE person_id=? AND email=?", person_id, email)
+            left = self._one("SELECT * FROM googles WHERE person_id=? ORDER BY rowid", person_id)
+            self._run("UPDATE people SET google_id=?, email=? WHERE id=? AND email=?", left["google_id"] if left else None, left["email"] if left else "", person_id, email)
 
     def set_telegram(self, person_id, telegram_id, username=""):
         self._run("UPDATE people SET telegram_id=?, username=? WHERE id=?", telegram_id, username[:40], person_id)
@@ -112,11 +125,12 @@ class Accounts:
             row = self.person(old)
             self._run("UPDATE people SET google_id=NULL WHERE id=?", old)
             self.set_google(new, row["google_id"], row["email"])
+            self._run("UPDATE googles SET person_id=? WHERE person_id=?", new, old)
             self._run("UPDATE sessions SET person_id=? WHERE person_id=?", new, old)
             self._run("DELETE FROM people WHERE id=?", old)
 
     def forget(self, person_id):
-        for table, column in (("people", "id"), ("sessions", "person_id"), ("signins", "person_id"), ("signins", "link_to"), ("google_starts", "person_id")):
+        for table, column in (("people", "id"), ("sessions", "person_id"), ("signins", "person_id"), ("signins", "link_to"), ("google_starts", "person_id"), ("googles", "person_id")):
             self._run(f"DELETE FROM {table} WHERE {column}=?", person_id)
 
     # signing in ---------------------------------------------------------------

@@ -16,7 +16,7 @@ from functools import partial
 from html import unescape
 from urllib.parse import quote, urlencode
 
-from .billing import verified
+from .billing import owner_key, verified
 from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
@@ -68,45 +68,89 @@ class Google:
         return call("Google", "POST", url, data=urlencode(fields).encode(), headers={"Content-Type": "application/x-www-form-urlencoded"}, raw=raw)
 
 
-class Gmail:
-    """One person's Gmail."""
+class Mailboxes:
+    """Every Gmail one person has connected. The first is the main one."""
 
     def __init__(self, cfg, store):
         self.google, self.cfg, self.store = Google(cfg), cfg, store
-        self.lock, self.access, self.until, self.looked = threading.Lock(), "", 0, 0
+        self.lock, self.open = threading.RLock(), {}
+        kept = store.get("gmail")
+        if kept is not None:                              # saved when there could only be one
+            with store.tx():
+                store.put("gmails", [kept] if kept else [])
+                store.run("DELETE FROM state WHERE key='gmail'")
+                if kept:
+                    for r in store.all("SELECT company_key FROM charges WHERE source='gmail' UNION SELECT company_key FROM spotted"):
+                        owner_key(store, r["company_key"], kept["email"], store.clock().date())
+
+    @property
+    def saved(self):
+        return self.store.get("gmails") or []
+
+    @property
+    def addresses(self):
+        return [k["email"] for k in self.saved]
 
     @property
     def address(self):
-        """The connected Gmail address, or "" if there is none."""
-        return (self.store.get("gmail") or {}).get("email", "")
+        """The main Gmail address, or "" if none is connected."""
+        return next(iter(self.addresses), "")
+
+    @property
+    def boxes(self):
+        with self.lock:
+            return [self.open.setdefault(a, Gmail(self, a)) for a in self.addresses]
 
     def connect(self, email, refresh):
-        self.store.put("gmail", {"email": email, "refresh": refresh})
-        self.access, self.until = "", 0
+        with self.lock:
+            new = {"email": email, "refresh": refresh}
+            old = self.saved
+            self.store.put("gmails", [new if k["email"] == email else k for k in old] if email in self.addresses else [*old, new])
+            self.open.pop(email, None)
         self.store.log("Gmail connected", "ok", email)
 
-    def disconnect(self, tell_google=True):
-        kept = self.store.get("gmail") or {}
-        self.store.put("gmail", {})
-        self.access, self.until = "", 0
-        if kept:
+    def lost(self, email):
+        """Google no longer accepts this one."""
+        with self.lock:
+            self.store.put("gmails", [k for k in self.saved if k["email"] != email])
+            self.open.pop(email, None)
+
+    def disconnect(self, email=None, tell_google=True):
+        """One of them, or all."""
+        for kept in [k for k in self.saved if email in (None, k["email"])]:
+            self.lost(kept["email"])
             if tell_google:
                 self.google.revoke(kept["refresh"])
             self.store.log("Gmail disconnected", "ok", kept["email"])
 
+    def send(self, payload):
+        """Only ever from the address that was approved."""
+        box = next((b for b in self.boxes if b.address == payload["from"]), None)
+        if not box:
+            raise ServiceError("That Gmail account is no longer connected")
+        return box.send(payload)
+
+
+class Gmail:
+    """One Gmail account."""
+
+    def __init__(self, home, address):
+        self.home, self.google, self.cfg, self.store, self.address = home, home.google, home.cfg, home.store, address
+        self.lock, self.access, self.until, self.looked = threading.Lock(), "", 0, 0
+
     def _headers(self):
         with self.lock:
             if time.monotonic() >= self.until:
-                kept = self.store.get("gmail") or {}
+                kept = next((k for k in self.home.saved if k["email"] == self.address), None)
                 if not kept:
                     raise ServiceError("Gmail isn't connected")
                 try:
                     got = self.google.token(grant_type="refresh_token", refresh_token=kept["refresh"])
                 except ServiceError as err:
                     if err.code == 400:                   # permission taken back, or it ran out
-                        self.store.put("gmail", {})
-                        self.store.log("Gmail disconnected", "error", "Google no longer accepts the permission.")
-                        raise ServiceError("Google says Gmail needs to be connected again") from None
+                        self.home.lost(self.address)
+                        self.store.log("Gmail disconnected", "error", f"Google no longer accepts the permission for {self.address}.")
+                        raise ServiceError(f"Google says {self.address} needs to be connected again") from None
                     raise ServiceError(str(err)) from None    # nothing has been sent yet, so it's safe to try again
                 self.access, self.until = got["access_token"], time.monotonic() + min(int(got.get("expires_in", 3600)), 3600) - 300
             return {"Authorization": f"Bearer {self.access}"}
@@ -146,7 +190,7 @@ class Gmail:
         m = self._get(f"messages/{quote(message_id, safe='')}", format="full")
         head = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
         checks = next((h["value"] for h in m.get("payload", {}).get("headers", []) if h["name"].lower() == "authentication-results"), "")     # the first is Gmail's own
-        return {"id": m["id"], "domain": verified(head.get("from", ""), checks), "links": _links(m.get("payload", {})), "thread": m.get("threadId", ""), "from": head.get("from", ""), "subject": head.get("subject", ""),
+        return {"id": m["id"], "box": self.address, "domain": verified(head.get("from", ""), checks), "links": _links(m.get("payload", {})), "thread": m.get("threadId", ""), "from": head.get("from", ""), "subject": head.get("subject", ""),
                 "at": int(m.get("internalDate", 0)) // 1000, "text": _words(m.get("payload", {}))}
 
     def read_many(self, ids, done=lambda: None):
@@ -183,8 +227,6 @@ class Gmail:
 
     def send(self, payload):
         """Returns Gmail's ids for the message and the conversation."""
-        if not self.address or self.address != payload["from"]:
-            raise ServiceError("That Gmail account is no longer connected")
         raw = base64.urlsafe_b64encode(_message(payload).as_bytes()).decode()
         got = call("Gmail", "POST", f"{self.cfg.gmail_url}/gmail/v1/users/me/messages/send", {"raw": raw}, self._headers())
         return got.get("id", ""), got.get("threadId", "")

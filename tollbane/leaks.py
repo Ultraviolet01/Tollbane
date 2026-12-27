@@ -17,8 +17,9 @@ def money(cents, currency):
 
 
 def brand(key):
-    """"spotifypremium" and "spotify" are the same company."""
-    return re.sub(r"(?<=\w{3})(?:pro|professional|premium|plus|standard|basic|individual|family|teams?|business|personal|unlimited|pbc)$", "", key)
+    """"spotifypremium" and "spotify" are the same company. The same company on another Gmail (after the #) is another subscription."""
+    key, on, box = key.partition("#")
+    return re.sub(r"(?<=\w{3})(?:pro|professional|premium|plus|standard|basic|individual|family|teams?|business|personal|unlimited|pbc)$", "", key) + on + box
 
 
 def price(sub):

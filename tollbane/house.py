@@ -12,7 +12,7 @@ from html import escape
 
 from .accounts import Accounts
 from .ai import AIError
-from .gmail import Gmail, Google
+from .gmail import Google, Mailboxes
 from .services import Mailroom, ServiceError
 
 
@@ -122,22 +122,31 @@ class House:
             return None, "closed"
         else:
             person_id = None
-        old = self.app(person_id).store.get("gmail") if person_id else None
-        if not got["refresh"] and not (old and old["email"] == got["email"]):
+        have = self.app(person_id).bot.services.gmail.addresses if person_id else []
+        if len(have) >= self.cfg.max_gmails and got["email"] not in have:
+            self.google.revoke(got["token"])
+            return None, "full"
+        if not got["refresh"] and got["email"] not in have:
             return None, "again"                          # Google only gives the lasting permission when asked to
         if person_id is None:
             person_id = self.accounts.join_google(got["id"], got["email"], got["name"])
         self.accounts.set_google(person_id, got["id"], got["email"])
         app = self.app(person_id)
         if got["refresh"]:
-            changed = not old or old["email"] != got["email"]
             with app.turn:
-                if changed:
-                    app.bot.services.gmail.disconnect()   # tells Google to forget the old one
                 app.bot.services.gmail.connect(got["email"], got["refresh"])
-            if changed:
-                app.bot.scanner.start()                   # first look, straight away
+            if got["email"] not in have:
+                app.bot.scanner.start()                   # first look, straight away. A scan that is already running gets to it by itself
         return person_id, "ok"
+
+    def drop_gmail(self, person_id, email):
+        """Takes one Gmail away, but never the last one."""
+        app = self.app(person_id)
+        if email not in app.bot.services.gmail.addresses or len(app.bot.services.gmail.addresses) < 2:
+            return False
+        app.bot.services.gmail.disconnect(email)
+        self.accounts.drop_google(person_id, email)
+        return True
 
     def drop_telegram(self, person_id):
         self.accounts.set_telegram(person_id, None)
@@ -158,13 +167,14 @@ class House:
         if not row:
             self.accounts.join(telegram_id, self.accounts.person(person_id)["name"], username)
         with gone.turn:
-            kept = gone.store.get("gmail") or {}
+            kept = gone.bot.services.gmail.saved
             gone.bot.services.gmail.disconnect(tell_google=False)
             self.accounts.move(person_id, other)
             gone.bot.forget = lambda: None
             gone.bot.wipe()
+        for k in kept:
+            stays.bot.services.gmail.connect(k["email"], k["refresh"])
         if kept:
-            stays.bot.services.gmail.connect(kept["email"], kept["refresh"])
             stays.bot.scanner.start()
         return True
 
@@ -182,7 +192,7 @@ class House:
             for name, value in new.items():
                 setattr(cfg, name, value)
         for app in self.apps.values():
-            app.bot.services.gmail = Gmail(app.cfg, app.store)
+            app.bot.services.gmail = Mailboxes(app.cfg, app.store)
 
     # messages from Telegram ---------------------------------------------------
 

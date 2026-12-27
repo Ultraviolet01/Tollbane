@@ -180,7 +180,7 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
-        ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("GET", "/export", "export"),
+        ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"),  ("POST", "/logout", "logout"))]
 
     # What still works before Gmail is connected.
@@ -278,6 +278,11 @@ class Room:
         self.store.log("weekly scan", "on" if self.form.get("on") == "yes" else "off")
         return go("/settings")
 
+    def remove_gmail(self):
+        if not self.house.drop_gmail(self.person["id"], self.form.get("email", "")):
+            raise Oops("Tollbane needs one Gmail to work. Add another first, then remove this one.")
+        return go("/settings")
+
     def start_scan(self):
         self.bot.scanner.start()
         return go("/scan")
@@ -318,7 +323,7 @@ class Room:
             return go("/add")
         decide = self._decide()
         others = self.store.one("SELECT count(*) n FROM subscriptions")["n"] - len(decide)
-        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others, self._spotted()))
+        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others, self._spotted(), self.house.google.ready and 0 < len(self.bot.gmails) < self.cfg.max_gmails))
 
     def account(self, notice="", code=200):
         return self.inside("", "Your details", pages.back("Settings", "/settings") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
@@ -354,8 +359,9 @@ class Room:
         return sorted([x for x in out if x[1]], key=lambda x: -leaks.yearly(x[0]))
 
     def _next_bill(self, sub):
+        on = f". {self.bot.on(sub)}" if self.bot.on(sub) else ""
         due, today, store = date.fromisoformat(sub["next_bill"]), self.store.clock().date(), billing.who(self.store, sub)
-        through = f". Paid through {billing.STORES[store][0]}" if store else ""
+        through = (f". Paid through {billing.STORES[store][0]}" if store else "") + on
         if due < today:
             return f"Last charge {pages.day(sub['last_charge'])}{through}"
         return "Next charge " + {0: "today", 1: "tomorrow"}.get((due - today).days, pages.day(sub["next_bill"])) + through
@@ -366,7 +372,7 @@ class Room:
         for s in spots.visible(self.store):
             left = (date.fromisoformat(s["ends"]) - today).days if s["ends"] else None
             soon = "" if left is None else "Ended" if left < 0 else {0: "Today", 1: "Tomorrow"}.get(left, f"In {left} days")
-            out.append((s, self.bot.spot_line(s), soon, left is not None and left <= 7))
+            out.append((s, self.bot.spot_line(s) + (f" {self.bot.on(s)}" if self.bot.on(s) else ""), soon, left is not None and left <= 7))
         return out
 
     def spot_cancel(self, row):
@@ -392,7 +398,7 @@ class Room:
             return "They never clearly confirmed it", "no", "Not proof"
         if status == "waiting":
             return ("Waiting for you to cancel it" if sub["route"] == "self" else "Waiting for their reply"), "idle", "Waiting"
-        return leaks.price(sub), "idle", "Keeping" if status == "keep" else "Looks normal"
+        return leaks.price(sub) + (f". {self.bot.on(sub)}" if self.bot.on(sub) else ""), "idle", "Keeping" if status == "keep" else "Looks normal"
 
     def home(self, notice="", code=200):
         decide, spotted = self._decide(), self._spotted()
@@ -400,7 +406,7 @@ class Room:
         ids, order = {s["id"] for s, _ in decide}, ["not_proven", "waiting", "cancelled", "keep", "unsure", "active"]
         rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids and not (s["status"] == "active" and leaks.brand(s["company_key"]) in seen)], key=lambda s: order.index(s["status"]))
         same = [s for s in rest if s["status"] == "cancelled" and s["currency"] == self.cfg.currency and not self._late(s)]
-        info = {"any": bool(decide or rest or spotted), "spotted": spotted, "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
+        info = {"any": bool(decide or rest or spotted), "spotted": spotted, "gmails": len(self.bot.gmails), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
                 "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
                 "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
         info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
@@ -511,7 +517,7 @@ class Room:
             return self.inside("Overview", "Cancel " + sub["company"], pages.store(sub, billing.STORES[store], note, self.token), 800, notice, code)
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
-        extra = {"note": note, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
+        extra = {"note": note, "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
                  "place": billing.where(self.store, sub, self.bot.services.gmail.address if self.bot.services.gmail else "")}
         body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address, **extra)
         return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
@@ -528,6 +534,10 @@ class Room:
         route = self.form.get("route")
         if route not in dict(self.bot.routes()) or sub["status"] == "cancelled":
             return go(f"/sub/{sub['id']}")
+        if route == "gmail" and len(self.bot.senders(sub)) > 1:
+            if self.form.get("sender") not in self.bot.gmails:
+                return self.reach(sub, "Please choose which of your Gmails is on the account.", 400)
+            self.bot.belongs(sub, self.form["sender"])
         known = self.bot.company(sub)
         to = known["email" if route in ("own", "gmail") else route] if known else None
         if not to and self.cfg.practice:
@@ -640,7 +650,7 @@ class Room:
     def settings(self):
         last = self.store.one("SELECT * FROM statements ORDER BY end DESC")
         return self.inside("Settings", "Settings", pages.settings(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token,
-                           self.bot.services.gmail.address if self.bot.services.gmail else "", self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id,
+                           self.bot.gmails, self.cfg.max_gmails, self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id,
                            (self.store.get("weekly", True), self.bot.scanner.next_day()) if self._can_scan() else None), 800)
 
     # the owner's set-up page --------------------------------------------------

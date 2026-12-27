@@ -22,9 +22,9 @@ NUMBERS = {w: n for n, w in enumerate("one two three four five six seven eight n
 UNITS = {"hour": 1 / 24, "day": 1, "week": 7, "month": 30, "year": 365}
 
 
-def add(store, kind, company, seen, ends=None, cents=None, currency="", period=0):
+def add(store, kind, company, seen, ends=None, cents=None, currency="", period=0, box=""):
     """Saves one, or adds to what an earlier email said. Returns its id if it is worth telling the person about."""
-    key = brand(company_of(company)[1])
+    key = brand(company_of(company)[1] + (f"#{box}" if box else ""))
     new = {"company": company, "seen": seen.isoformat(), "ends": ends.isoformat() if ends else "", "cents": cents, "currency": currency if cents else "", "period": period}
     with store.tx():
         old = store.one("SELECT * FROM spotted WHERE company_key=? AND kind=?", key, kind)
@@ -129,7 +129,7 @@ def subscription(store, row, currency):
     period = row["period"] or 30
     after = row["ends"] or (date.fromisoformat(row["seen"]) + timedelta(days=period)).isoformat()
     args = (row["cents"] or 0, row["currency"] or currency, period, row["seen"], after)
-    key = company_of(row["company"])[1]
+    key = company_of(row["company"])[1] + "".join(row["company_key"].partition("#")[1:])
     past = store.one("SELECT * FROM subscriptions WHERE company_key=? AND currency=?", key, args[1])
     if past:                                              # cancelled before, and started again
         store.run("UPDATE subscriptions SET cents=?, currency=?, period_days=?, last_charge=?, next_bill=?, status='active', route=NULL, requested_at=NULL, confirmed_at=NULL, confirmed_by=NULL WHERE id=?", *args, past["id"])

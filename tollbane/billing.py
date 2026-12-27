@@ -107,6 +107,20 @@ def _plain(url, home):
 
 # remembering -----------------------------------------------------------------------------------------
 
+def owner_key(store, key, box, day):
+    """The key a company is saved under. The first Gmail it is seen in has the plain one, and the same company on another Gmail gets its own."""
+    first = store.one("SELECT value FROM clues WHERE company_key=? AND kind='box'", brand(key))
+    if not first and box:
+        store.run("INSERT INTO clues VALUES(?,'box',?,?)", brand(key), box, day.isoformat())
+    return key if not box or not first or first["value"] == box else f"{key}#{box}"
+
+
+def box(store, sub):
+    """The Gmail this subscription belongs to, if that is known."""
+    clue = store.one("SELECT value FROM clues WHERE company_key=? AND kind='box'", brand(sub["company_key"]))
+    return sub["company_key"].partition("#")[2] or (clue["value"] if clue else "")
+
+
 def learn(store, m, company, key, day, paid):
     """Keeps what one email about a subscription says. `paid` is True for a receipt."""
     words, key = f"{m['subject']}\n{m['text']}", brand(key)
@@ -117,7 +131,7 @@ def learn(store, m, company, key, day, paid):
         _note(store, key, "fee", fee(words), day)
     where = place(m, company)
     if where:
-        _note(store, key, "place", where[1] or f"mail:{m['id']}", day)
+        _note(store, key, "place", where[1] or f"mail:{m['id']}:{m.get('box', '')}", day)
 
 
 def _wins(new, seen, old, was):
@@ -181,5 +195,6 @@ def where(store, sub, gmail):
     if not clue:
         return None
     if clue["value"].startswith("mail:"):
-        return (f"https://mail.google.com/mail/?authuser={quote(gmail)}#all/{clue['value'][5:]}", "", clue["seen"]) if gmail and re.fullmatch(r"mail:\w+", clue["value"]) else None
+        _, message, box_ = (clue["value"] + ":").split(":")[:3]
+        return (f"https://mail.google.com/mail/?authuser={quote(box_ or gmail)}#all/{message}", "", clue["seen"]) if (box_ or gmail) and re.fullmatch(r"\w+", message) else None
     return clue["value"], clue["value"].split("//")[1], clue["seen"]

@@ -65,7 +65,7 @@ def build(store, cfg, sub_id, letter=None):
         for name, content in files.items():
             z.writestr(name, content)
     stamp = store.now().replace(":", "").replace("-", "")
-    return f"tollbane-{sub['company_key']}-{sub_id}-{stamp}.zip", out.getvalue()
+    return f"tollbane-{sub['company_key'].partition('#')[0]}-{sub_id}-{stamp}.zip", out.getvalue()
 
 
 def dispute_letter(store, sub, name):

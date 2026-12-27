@@ -289,8 +289,8 @@ class Services:
         self.ai = ai
         self.gmail = None                                 # reading works in practice mode too; sending is refused by the lock
         if cfg.google_client_id and cfg.site_url:
-            from .gmail import Gmail
-            self.gmail = Gmail(cfg, store)
+            from .gmail import Mailboxes
+            self.gmail = Mailboxes(cfg, store)
         self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
         if cfg.practice:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()

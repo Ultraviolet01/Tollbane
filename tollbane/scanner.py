@@ -42,6 +42,8 @@ class Scanner:
     def due(self):
         """Is it time to look again without being asked?"""
         last = self.state
+        if last and last["state"] == "done" and self.services.gmail and set(self.services.gmail.addresses) - set(last.get("boxes") or self.services.gmail.addresses):
+            return True                                   # it was connected just as the last scan ended
         if not last or last["state"] == "running" or not self.store.get("weekly", True):
             return False                                  # the very first look starts when Gmail is connected
         if last["at"] <= iso(self.store.clock() - AGAIN[last["state"]]) or last["state"] == "done" and self.store.get("looks_for", 1) < LOOKS_FOR:
@@ -89,27 +91,48 @@ class Scanner:
             self._put(state="failed", note="Something went wrong while reading. Please try again.")
 
     def _scan(self):
-        gmail = self.services.gmail
         if self.store.get("looks_for", 1) < LOOKS_FOR:
             self.store.run("DELETE FROM mail_seen")
             for row in self.store.all("SELECT * FROM spotted"):
                 if leaks.brand(row["company_key"]) != row["company_key"]:       # it was saved under a longer name, so it is found again
                     self.store.run("DELETE FROM reminders WHERE id=? AND done=0", row["reminder"])
                     self.store.run("DELETE FROM spotted WHERE id=?", row["id"])
-            self.store.run("DELETE FROM clues WHERE kind!='biller'")
+            self.store.run("DELETE FROM clues WHERE kind IN ('fee','place')")
             self.store.put("looks_for", LOOKS_FOR)
         self.spotted = set()
+        looked, trouble, notes, new, self.total, self.count = set(), [], [], 0, 0, 0
+        while box := next((b for b in self.services.gmail.boxes if b.address not in looked), None):      # one may be added in the meantime
+            looked.add(box.address)
+            try:
+                found, unread = self._look(box)
+                new += found
+                notes += [f"{unread} emails couldn't be opened."] if unread else []
+            except ServiceError as err:                   # the others can still be read
+                trouble.append(err)
+                notes.append(f"{box.address} couldn't be read. {err}.")
+                self.store.log("Gmail scan stopped", "error", f"{box.address}: {err}")
+        if trouble and len(trouble) == len(looked):
+            raise trouble[0]
+        self._put(done_at=self.store.now())               # so a subscription with only old receipts counts as over
+        found = leaks.scan(self.store)
+        subs = len({f["sub_id"] for f in found})
+        self._put(state="done", read=self.total, found=subs, note=" ".join(notes), boxes=sorted(looked))
+        self.store.log("Gmail scanned", "ok", f"{self.total} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept.")
+        self.tell(found, [s for s in spots.visible(self.store) if s["id"] in self.spotted], self.total, self.alone)
+
+    def _look(self, gmail):
+        """Reads one Gmail. Returns how many charges were new, and how many emails couldn't be opened."""
         ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST, patient=True)
         seen = {r["id"] for r in self.store.all("SELECT id FROM mail_seen")}
         ids = [i for i in ids if i not in seen]
-        self._put(total=len(ids))
-        batch, read, unread = [], [0], 0
+        self.total += len(ids)
+        self._put(total=self.total)
+        batch, unread, new = [], 0, 0
 
         def one_more():
-            read[0] += 1
-            if read[0] % 5 == 0:
-                self._put(read=read[0])
-        new = 0
+            self.count += 1
+            if self.count % 5 == 0:
+                self._put(read=self.count)
         for got in gmail.read_many(ids, one_more):
             if isinstance(got, ServiceError):
                 unread += 1
@@ -126,12 +149,7 @@ class Scanner:
                 batch = []
         if batch:
             new += self._read(batch)
-        self._put(done_at=self.store.now())               # so a subscription with only old receipts counts as over
-        found = leaks.scan(self.store)
-        subs = len({f["sub_id"] for f in found})
-        self._put(state="done", read=len(ids), found=subs, note=f"{unread} emails couldn't be opened." if unread else "")
-        self.store.log("Gmail scanned", "ok", f"{len(ids)} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept.")
-        self.tell(found, [s for s in spots.visible(self.store) if s["id"] in self.spotted], len(ids), self.alone)
+        return new, unread
 
     def _read(self, batch):
         said = self.services.ai.read_receipts([{"from": m["from"][:120], "subject": m["subject"][:200], "sent": _day(m).isoformat(), "text": m["text"][:LETTERS]} for m in batch])
@@ -157,13 +175,17 @@ class Scanner:
             return False
         day, cents = _day(m), amount[0] if shown else None
         period = min(leaks.NAMES, key=lambda d: abs(d - r["every_days"])) if r["every_days"] > 0 else 0
-        if r["kind"] not in ("charge", "ended") or r["kind"] == "charge" and shown and period:
+        if r["kind"] == "charge" and not (shown and period):
+            return False                                  # a one-off purchase is nobody's business
+        plain = key
+        key = billing.owner_key(self.store, key, m["box"], day)
+        if r["kind"] not in ("charge", "ended") or r["kind"] == "charge":
             billing.learn(self.store, m, company, key, day, r["kind"] == "charge")
         if r["kind"] != "charge":
-            self._spot(r, company, day, f"{m['subject']}\n{m['text'][:LETTERS]}", cents, currency, period)
+            self._spot(r, company, key.partition("#")[2], day, f"{m['subject']}\n{m['text'][:LETTERS]}", cents, currency, period)
             return False
-        if not shown or not period:
-            return False                                  # a one-off purchase is nobody's business
+        if key != plain and self.store.one("SELECT 1 FROM charges WHERE company_key=? AND currency=? AND cents=? AND date=?", plain, currency, cents, day.isoformat()):
+            return False                                  # the same receipt, forwarded to another of their addresses
         near = (key, currency, cents, (day - timedelta(days=SAME)).isoformat(), (day + timedelta(days=SAME)).isoformat())
         if self.store.one("SELECT 1 FROM charges WHERE company_key=? AND currency=? AND cents=? AND date BETWEEN ? AND ?", *near):
             return False                                  # the same payment, from a statement or a second email
@@ -171,7 +193,7 @@ class Scanner:
         return self.store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES(?,?,?,?,?,?,?,'gmail',?)",
                               day.isoformat(), key, company, "Receipt in Gmail", cents, currency, print_, period).rowcount
 
-    def _spot(self, r, company, sent, text, cents, currency, period):
+    def _spot(self, r, company, box, sent, text, cents, currency, period):
         """A trial, renewal, price rise, plan, failed payment, or the end of one."""
         ends = spots.end_day(text, sent, parse_date(r["date"]), r["in_days"])
         kind = "renewal" if r["kind"] == "upcoming" else r["kind"]
@@ -179,7 +201,7 @@ class Scanner:
             kind = "plan"                                 # they have it, but nobody knows when it is charged
         if not spots.says(kind, text):
             return
-        self.spotted.add(spots.add(self.store, kind, company, sent, ends if kind in ("trial", "renewal", "price_up") else None, cents, currency, period))
+        self.spotted.add(spots.add(self.store, kind, company, sent, ends if kind in ("trial", "renewal", "price_up") else None, cents, currency, period, box))
 
 
 def _day(m):

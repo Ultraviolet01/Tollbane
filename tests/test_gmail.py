@@ -34,6 +34,8 @@ def google(clock, monkeypatch):
             body = self.rfile.read(int(self.headers["Content-Length"] or 0))
             path, query = unquote(urlsplit(self.path).path), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
             code, out = 200, {}
+            user = (self.headers["Authorization"] or "").removeprefix("Bearer acc-")
+            box = [m for m in H.box if m["to"] in ("", user)]
             if path == "/token":
                 form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
                 H.tokens.append(form)
@@ -42,20 +44,22 @@ def google(clock, monkeypatch):
                     if H.lasting:
                         out["refresh_token"] = "ref-" + H.who
                 else:
-                    code, out = H.refresh, {"access_token": "acc", "expires_in": 3600}
+                    who = form["refresh_token"].removeprefix("ref-")
+                    code, out = 400 if who in H.gone else H.refresh, {"access_token": "acc-" + who, "expires_in": 3600}
             elif path == "/revoke":
                 H.revoked.append(parse_qs(body.decode())["token"][0])
             elif path.endswith("/send"):
                 H.sent.append(email.message_from_bytes(base64.urlsafe_b64decode(json.loads(body)["raw"]), policy=default))
+                H.senders.append(user)
                 code, out = H.sending, {"id": f"g{len(H.sent)}", "threadId": f"th{len(H.sent)}"}
             elif path.endswith("/messages"):
                 H.searches.append(query["q"])
                 tags = re.findall(r'subject:"(TB-\w+)"', query["q"])
-                out = {"messages": [{"id": m["id"]} for m in reversed(H.box) if (any(t in m["subject"] for t in tags) if tags else m["receipt"])]}
+                out = {"messages": [{"id": m["id"]} for m in reversed(box) if (any(t in m["subject"] for t in tags) if tags else m["receipt"])]}
             elif "/threads/" in path:
-                out = {"messages": [{"id": m["id"]} for m in H.box if m["thread"] == path.rsplit("/", 1)[1]]}
+                out = {"messages": [{"id": m["id"]} for m in box if m["thread"] == path.rsplit("/", 1)[1]]}
             else:
-                m = next(m for m in H.box if m["id"] == path.rsplit("/", 1)[1])
+                m = next(m for m in box if m["id"] == path.rsplit("/", 1)[1])
                 H.opened.append(m["id"])
                 part = {"mimeType": m["kind"], "body": {"data": b64(m["text"])}}
                 out = {"id": m["id"], "threadId": m["thread"], "internalDate": str(m["at"] * 1000),
@@ -73,11 +77,11 @@ def google(clock, monkeypatch):
         def log_message(self, *_):
             pass
     H.tokens, H.revoked, H.sent, H.box, H.searches, H.opened = [], [], [], [], [], []
-    H.too_fast = []
+    H.too_fast, H.gone, H.senders = [], set(), []
     H.who, H.scope, H.refresh, H.sending, H.lasting = "ada@gmail.com", f"openid email profile {READ} {SEND}", 200, 200, True
 
-    def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain", checks=None):
-        H.box.append({"id": f"m{len(H.box)}", "thread": thread or f"t{len(H.box)}", "from": sender, "subject": subject, "text": text, "receipt": receipt, "kind": kind,
+    def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain", checks=None, to=""):
+        H.box.append({"id": f"m{len(H.box)}", "thread": thread or f"t{len(H.box)}", "from": sender, "subject": subject, "text": text, "receipt": receipt, "kind": kind, "to": to,
                       "checks": f"mx.google.com; dkim=pass; dmarc=pass (p=REJECT) header.from={sender.split('@')[1].strip('>')}" if checks is None else checks,
                       "at": int((clock() - timedelta(days=days_ago)).timestamp())})
     H.arrive = arrive
@@ -300,12 +304,23 @@ def test_accounts_with_their_own_gmail_are_never_mixed(house, google):
     assert "already used" in with_google(house, b).text and me(house, "ben@gmail.com").bot.services.gmail.address == "ben@gmail.com"
 
 
+def another(house, google, b, address):
+    google.who = address
+    return with_google(house, b, "/google?next=/settings")
+
+
 def test_changing_gmail(house, google):
     b = with_google(house)
     app = me(house)
+    assert "Remove" not in b.get("/settings").text and "needs one Gmail" in b.post("/gmail/remove", email="ada@gmail.com").text
+    another(house, google, b, "ada2@gmail.com")
+    text = b.get("/settings").text
+    assert "ada@gmail.com" in text and "ada2@gmail.com" in text and me(house, "ada2@gmail.com") is app and not google.revoked
+    b.post("/gmail/remove", email="ada@gmail.com")
+    assert google.revoked == ["ref-ada@gmail.com"] and not house.accounts.by_google("id-ada@gmail.com")
+    assert app.bot.services.gmail.addresses == ["ada2@gmail.com"] and "ada2@gmail.com" in b.get("/home").text
     google.who = "ada2@gmail.com"
-    assert "ada2@gmail.com" in with_google(house, b, "/google?next=/settings").get("/settings").text
-    assert me(house, "ada2@gmail.com") is app and google.revoked == ["ref-ada@gmail.com"] and not house.accounts.by_google("id-ada@gmail.com")
+    assert "Overview" in with_google(house).get("/home").text and len(house.accounts.everyone()) == 1        # the one that is left signs in
 
 
 def test_erasing_tells_google(house, google):
@@ -426,12 +441,12 @@ def test_the_companys_answer_is_found_in_gmail(house, google, clock):
     clock.forward(seconds=16)
     house.tick()
     tag = json.loads(app.store.one("SELECT payload FROM approvals ORDER BY id DESC")["payload"])["tag"]
-    app.bot.services.gmail.looked = 0
+    app.bot.services.gmail.boxes[0].looked = 0
     google.arrive("Ada <ada@gmail.com>", f"Please cancel [{tag}]", "Hello, " + YES, receipt=False, thread="th1")   # our own words prove nothing
     google.arrive("Fraud <help@fitgym-pay.com>", f"Re: [{tag}]", YES, receipt=False)
     house.tick()
     assert app.store.sub(1)["status"] == "waiting"
-    app.bot.services.gmail.looked = 0
+    app.bot.services.gmail.boxes[0].looked = 0
     google.arrive("Fitgym <help@fitgym.com>", "Your request", YES, receipt=False, thread="th1")   # no code in the subject, but the same conversation
     house.tick()
     assert app.store.sub(1)["status"] == "cancelled" and app.store.sub(1)["confirmed_by"] == "company" and ">Proven<" in b.get("/sub/1").text
@@ -448,7 +463,8 @@ def test_stop_changed_requests_and_other_accounts(house, google, clock):
     assert not google.sent and app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"].startswith("The request changed")
     approve(b, app)
     google.who = "someone@gmail.com"
-    with_google(house, b)                                 # a different Gmail since the yes
+    with_google(house, b)
+    b.get("/settings").post("/gmail/remove", email="ada@gmail.com")        # a different Gmail since the yes
     clock.forward(seconds=16)
     house.tick()
     assert not google.sent and "no longer connected" in app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"]
@@ -457,7 +473,7 @@ def test_stop_changed_requests_and_other_accounts(house, google, clock):
 def test_permission_taken_back(house, google, clock):
     b, app = ready(house)
     approve(b, app)
-    google.refresh, app.bot.services.gmail.until = 400, 0
+    google.refresh, app.bot.services.gmail.boxes[0].until = 400, 0
     clock.forward(seconds=16)
     house.tick()
     assert not google.sent and "connected again" in app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"]
@@ -717,9 +733,9 @@ def test_the_scan_slows_down_when_google_asks(house, google, clock):
 
 # trials, plans and notices ---------------------------------------------------------------------------
 
-def notice(google, subject, text, days_ago=1, sender="Canva <no-reply@canva.com>", kind="", checks=None, html="", **said):
+def notice(google, subject, text, days_ago=1, sender="Canva <no-reply@canva.com>", kind="", checks=None, html="", to="", **said):
     Reader.said.append({"kind": kind or "trial", "company": "Canva", **said})
-    google.arrive(sender, subject, f"{html}{text} #{len(Reader.said) - 1}", days_ago, kind="text/html" if html else "text/plain", checks=checks)
+    google.arrive(sender, subject, f"{html}{text} #{len(Reader.said) - 1}", days_ago, kind="text/html" if html else "text/plain", checks=checks, to=to)
 
 
 def scanned(house, b=None):
@@ -1014,3 +1030,156 @@ def test_a_longer_company_name_is_the_same_company(house, google, clock):
     app.bot.scanner.start(background=False)
     assert [r["company_key"] for r in app.store.all("SELECT * FROM spotted")] == ["anthropic"] and spots.visible(app.store) == []
     assert app.store.one("SELECT count(*) n FROM reminders")["n"] == 1
+
+
+# more than one Gmail ---------------------------------------------------------------------------------
+
+ADA2 = "ada2@gmail.com"
+
+
+def two_boxes(house, google, *more):
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    another(house, google, b, ADA2)
+    finish_scan(house, app)
+    return b, app
+
+
+def test_up_to_three_gmails(house, google):
+    b, app = two_boxes(house, google)
+    assert "You can connect up to 3" in b.get("/settings").text
+    another(house, google, b, "ada3@gmail.com")
+    assert "which is the most" in b.get("/settings").text
+    assert "That’s the most" in another(house, google, b, "ada4@gmail.com").text and google.revoked == ["ref-ada4@gmail.com"]
+    assert len(app.bot.services.gmail.addresses) == 3 and not house.accounts.by_google("id-ada4@gmail.com")
+    google.who = ADA2
+    other = with_google(house)                                                    # any of them signs in to the same account
+    assert "ada3@gmail.com" in other.get("/settings").text and len(house.accounts.everyone()) == 1
+    google.who = "ben@gmail.com"
+    ben = with_google(house)
+    google.who = ADA2
+    assert "already used" in with_google(house, ben).text
+
+
+def test_the_same_company_on_two_gmails_is_two_subscriptions(house, google, clock):
+    for n in range(3):
+        google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 5 + 30 * n, to="ada@gmail.com")
+        google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 3 + 30 * n, to=ADA2)
+        google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 5 + 30 * n, to=ADA2)    # forwarded from the first
+    b, app = two_boxes(house, google)
+    assert [(r["company"], r["last_charge"]) for r in app.store.all("SELECT * FROM subscriptions ORDER BY id")] == [("Netflix", "2026-12-22"), ("Netflix", "2026-12-24")]
+    assert not app.store.one("SELECT 1 FROM leaks WHERE kind='duplicate'")
+    text = b.get("/home").text
+    assert "2 charges need you." in re.sub(r"(<[^>]+>|\s)+", " ", text) and "ada2@gmail.com" in text and "2 Gmails" in text
+    # A statement with both payments changes nothing.
+    b.get("/add").upload(b"Date,Description,Amount\n2026-12-22,NETFLIX,-15.99\n2026-12-24,NETFLIX,-15.99\n")
+    assert app.store.one("SELECT count(*) n FROM charges")["n"] == 6 and not app.store.one("SELECT 1 FROM leaks WHERE kind='duplicate'")
+
+
+def test_each_request_leaves_from_the_right_gmail(house, google, clock):
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 5, to="ada@gmail.com")
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 3, to=ADA2)
+    b, app = two_boxes(house, google)
+    b.get("/account").post("/account", name="Ada Obi", email="ada@gmail.com")
+    for sub, sender in ((1, "ada@gmail.com"), (2, ADA2)):
+        b.get("/home").post(f"/sub/{sub}/contact", contact="help@netflix.com")
+        assert f"Send from {sender}" in b.get(f"/sub/{sub}/reach").text
+        b.post(f"/sub/{sub}/route", route="gmail")
+        assert f"Account email: {sender}" in b.text and "They may refuse" not in b.text
+        nonce = re.search(r'name="nonce" value="(\w+)"', b.text)[1]
+        b.post(re.search(r'action="(/approve/\d+)"', b.text)[1], nonce=nonce, answer="yes")
+    clock.forward(seconds=16)
+    house.tick()
+    assert google.senders == ["ada@gmail.com", ADA2] and [m["From"] for m in google.sent] == ["Ada Obi <ada@gmail.com>", "Ada Obi <ada2@gmail.com>"]
+    # Each answer is found where it arrives, and only counts for that one.
+    for box in app.bot.services.gmail.boxes:
+        box.looked = 0
+    google.arrive("Netflix <help@netflix.com>", "Re: your request", YES, receipt=False, thread="th2", to=ADA2)
+    house.tick()
+    assert [app.store.sub(i)["status"] for i in (1, 2)] == ["waiting", "cancelled"]
+
+
+def test_a_statement_only_company_asks_which_gmail(house, google):
+    b, app = two_boxes(house, google)
+    b.get("/add").upload(b"Date,Description,Amount\n" + b"".join(f"2026-{m}-03,FITGYM,-40.00\n".encode() for m in (10, 11, 12)))
+    b.get("/account").post("/account", name="Ada Obi", email="ada@gmail.com")
+    b.get("/home").post("/sub/1/contact", contact="help@fitgym.com")
+    assert "Send from ada@gmail.com" in b.text and "Send from ada2@gmail.com" in b.text
+    assert "choose which" in b.post("/sub/1/route", route="gmail").text and "choose which" in b.post("/sub/1/route", route="gmail", sender="evil@x.com").text
+    assert "Account email: ada2@gmail.com" in b.post("/sub/1/route", route="gmail", sender=ADA2).text
+    assert json.loads(app.store.one("SELECT payload FROM approvals ORDER BY id DESC")["payload"])["from"] == ADA2
+
+
+def test_one_broken_gmail_does_not_stop_the_other(house, google, clock):
+    b, app = two_boxes(house, google)
+    google.gone = {"ada@gmail.com"}
+    app.bot.services.gmail.boxes[0].until = 0
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 3, to=ADA2)
+    b.get("/home").post("/scan")
+    finish_scan(house, app)
+    assert app.bot.scanner.state["state"] == "done" and "ada@gmail.com couldn't be read" in app.bot.scanner.state["note"]
+    assert app.store.one("SELECT 1 FROM charges") and app.bot.services.gmail.addresses == [ADA2] and "Netflix" in b.get("/home").text
+    google.gone = set()
+    another(house, google, b, "ada@gmail.com")                                    # and it can be connected again
+    assert sorted(app.bot.services.gmail.addresses) == ["ada2@gmail.com", "ada@gmail.com"]
+
+
+def test_a_gmail_added_during_a_scan_is_read_too(house, google, monkeypatch):
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 3, to="ada@gmail.com")
+    google.arrive("Figma <a@figma.com>", "Receipt", "Figma charged you $15.00 monthly", 3, to=ADA2)
+    go, first = threading.Event(), Reader.read_receipts
+
+    def slow(self, emails):
+        go.wait(5)
+        return first(self, emails)
+    monkeypatch.setattr(Reader, "read_receipts", slow)
+    b = with_google(house)
+    app = me(house)
+    another(house, google, b, ADA2)
+    go.set()
+    finish_scan(house, app)
+    assert {r["company"] for r in app.store.all("SELECT * FROM subscriptions")} == {"Netflix", "Figma"}
+
+
+def test_an_account_with_one_gmail_moves_over(tmp_path, clock, google):
+    from tollbane.db import Store
+    from tollbane.gmail import Mailboxes
+    s = Store(tmp_path / "old.db", clock)
+    s.put("gmail", {"email": "ada@gmail.com", "refresh": "ref-ada@gmail.com"})
+    s.run("INSERT INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES('2026-12-01','netflix','Netflix','x',1599,'USD','f','gmail',30)")
+    boxes = Mailboxes(Config(), s)
+    assert boxes.address == "ada@gmail.com" and s.get("gmail") is None and Mailboxes(Config(), s).addresses == ["ada@gmail.com"]
+    from tollbane import billing
+    assert billing.box(s, {"company_key": "netflix"}) == "ada@gmail.com" and billing.owner_key(s, "netflix", ADA2, clock().date()) == "netflix#ada2@gmail.com"
+
+
+def test_two_gmails_in_the_chat(house, google):
+    b = sign_in(house, ADA)
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 3, to=ADA2)
+    with_google(house, b)
+    app = house.app(ADA)
+    finish_scan(house, app)
+    another(house, google, b, ADA2)
+    finish_scan(house, app)
+    house.type(ADA, "/subs")
+    assert "Netflix" in house.telegram.sent[-1]["text"] and ADA2 in house.telegram.sent[-1]["text"]
+    app.bot.save_profile("Ada Obi", "ada@gmail.com")
+    app.bot.take_statement("s.csv", b"Date,Description,Amount\n" + b"".join(f"2026-{m}-03,FITGYM,-40.00\n".encode() for m in (10, 11, 12)))
+    sub = app.store.one("SELECT * FROM subscriptions WHERE company='Fitgym'")
+    app.bot.remember(sub, "email", "help@fitgym.com")
+    house.tap(ADA, f"route:{sub['id']}:gmail")
+    assert "Which of your addresses" in house.telegram.sent[-1]["text"]
+    house.tap(ADA, house.telegram.sent[-1]["buttons"][1]["callback_data"])
+    assert "From:</b> ada2@gmail.com" in house.telegram.sent[-1]["text"]
+
+
+def test_a_gmail_added_as_a_scan_ends_is_read_soon(house, google):
+    b, app = two_boxes(house, google)
+    google.arrive("Figma <a@figma.com>", "Receipt", "Figma charged you $15.00 monthly", 3, to="ada3@gmail.com")
+    app.bot.services.gmail.connect("ada3@gmail.com", "ref-ada3@gmail.com")         # its own scan never started
+    house.tick()
+    finish_scan(house, app)
+    assert app.store.one("SELECT company FROM subscriptions")["company"] == "Figma"
+    house.tick()
+    assert not app.bot.scanner.busy
