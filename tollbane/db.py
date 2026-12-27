@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS leaks(
   id INTEGER PRIMARY KEY, sub_id INTEGER NOT NULL, kind TEXT NOT NULL,
   key TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL, UNIQUE(sub_id, kind, key));
 CREATE TABLE IF NOT EXISTS companies(
-  company_key TEXT PRIMARY KEY, email TEXT, phone TEXT, url TEXT, added_by TEXT);
+  company_key TEXT PRIMARY KEY, email TEXT, phone TEXT, url TEXT, added_by TEXT, cancel_url TEXT);
 CREATE TABLE IF NOT EXISTS approvals(
   id INTEGER PRIMARY KEY, sub_id INTEGER NOT NULL, action TEXT NOT NULL,
   payload TEXT NOT NULL, digest TEXT NOT NULL, nonce TEXT NOT NULL,
@@ -82,6 +82,8 @@ class Store:
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(SCHEMA)
+        if not any(c["name"] == "cancel_url" for c in self.conn.execute("PRAGMA table_info(companies)")):
+            self.conn.execute("ALTER TABLE companies ADD COLUMN cancel_url TEXT")   # made by an older version
 
     def now(self):
         return iso(self.clock())

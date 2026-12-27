@@ -156,7 +156,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste}.get(kind)
+                  "paste": self._paste, "other": self._other}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -180,17 +180,48 @@ class Bot:
         self.store.log("choice", "cancel", sub["company"], sub["id"])
         if not self.store.get("profile"):
             return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
-        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
-        rows = [[b("✉️ Email", f"route:{sub['id']}:email"), b("📞 Phone", f"route:{sub['id']}:phone")],
-                [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]]
-        have = ", ".join(k for k in ("email", "phone") if known and known[k])
-        self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?"
-                 + (f"\nI already have: {have}." if have else "\nTheir help page usually says. I won't guess an address."), rows)
+        known = self._company(sub) or self._look_up(sub)
+        by_hand = [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]
+        if not known:
+            return self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?\n"
+                            + ("I looked, but their own site didn't show me a contact I can trust." if self.services.ai
+                               else "Their help page usually says.") + " I won't guess an address.",
+                            [[b("✉️ Email", f"route:{sub['id']}:email"), b("📞 Phone", f"route:{sub['id']}:phone")], by_hand])
+        lines = [f"{icon} {e(known[k])}" for icon, k in (("✉️", "email"), ("📞", "phone"), ("🌐 Cancel page:", "cancel_url")) if known[k]]
+        if known["added_by"] == "web":
+            lines += ([f"From {e(known['url'])}"] if known["url"] else []) + ["\n<b>Please check it's the right company.</b>"]
+        routes = [b(label, f"route:{sub['id']}:{k}") for label, k in (("✉️ Email", "email"), ("📞 Phone", "phone")) if known[k]]
+        self.say(f"Here's how to reach <b>{e(sub['company'])}</b>:\n" + "\n".join(lines),
+                 ([routes] if routes else []) + [by_hand, [b("✏️ Use a different contact", f"other:{sub['id']}")]])
+
+    def _company(self, sub):
+        return self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+
+    def _look_up(self, sub):
+        """Searches the company's own site. Only a suggestion: nothing is sent without the owner's yes."""
+        if not self.services.ai:
+            return None
+        self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
+        try:
+            found = self.services.ai.find_contact(sub["company"])
+        except AIError as err:
+            self.store.log("contact search failed", "error", str(err), sub["id"])
+            return None
+        self.store.log("contact search", "found" if found else "nothing", ", ".join(f"{k}: {v}" for k, v in found.items()), sub["id"])
+        if not found:
+            return None
+        self.store.run("INSERT INTO companies(company_key,email,phone,url,cancel_url,added_by) VALUES(?,?,?,?,?,'web')", sub["company_key"],
+                       found.get("email"), found.get("phone"), found.get("page"), found.get("cancel_page"))
+        return self._company(sub)
+
+    def _other(self, sub):
+        self._ask("contact_any", sub["id"], f"Send me the email address, or the phone number starting with + and the country code, "
+                  f"from {e(sub['company'])}'s official site.")
 
     def _route(self, sub, route):
         if route not in ("email", "phone"):
             return
-        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        known = self._company(sub)
         if known and known[route]:
             return self._propose(sub, "cancel", route, known[route])
         if self.cfg.practice:
@@ -200,7 +231,7 @@ class Bot:
 
     def _remember(self, sub, route, value):
         self.store.run(f"INSERT INTO companies(company_key,{route},added_by) VALUES(?,?,'owner') "
-                       f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}", sub["company_key"], value)
+                       f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}, added_by='owner'", sub["company_key"], value)
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
@@ -244,7 +275,7 @@ class Bot:
         self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
 
     def _follow(self, sub):
-        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        known = self._company(sub)
         if known and known["email"]:
             return self._propose(sub, "followup", "email", known["email"])
         if self.cfg.practice:
@@ -266,7 +297,9 @@ class Bot:
         self.store.run("UPDATE subscriptions SET status='waiting', route='self', requested_at=coalesce(requested_at,?) WHERE id=?",
                        self.store.now(), sub["id"])
         self.store.log("owner cancels by hand", "waiting", sub["company"], sub["id"])
-        self._ask("proof", sub["id"], f"Cancel <b>{e(sub['company'])}</b> on its website, in its app, or in your App Store or Google Play subscriptions.\n\n"
+        known = self._company(sub)
+        link = f"\nTheir cancel page: {e(known['cancel_url'])}" if known and known["cancel_url"] else ""
+        self._ask("proof", sub["id"], f"Cancel <b>{e(sub['company'])}</b> on its website, in its app, or in your App Store or Google Play subscriptions.{link}\n\n"
                   "Then send me a <b>screenshot</b> of the confirmation page, or <b>paste</b> the confirmation email here.")
 
     def _paste(self, sub):
@@ -315,6 +348,8 @@ class Bot:
             verdict = checker.judge_text(text)
             self.worker.save_proof(sub["id"], None, "self", "pasted-text", "Pasted by you", text, verdict)
             return self.worker.settle(sub["id"], verdict, "user")
+        if kind == "contact_any" and sub:
+            kind = "contact_email" if "@" in text else "contact_phone"
         if kind in ("contact_email", "follow_email") and sub:
             m = EMAIL.fullmatch(text)
             if not m:

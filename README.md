@@ -15,14 +15,16 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 1. You send a bank statement (CSV or PDF) in Telegram. It is read in memory and not stored.
 2. It finds repeat charges, trials that became paid, price rises, double charges, and charges after cancelling.
-3. You press **Approve** on the exact email or call. One yes allows one action, once.
-4. It emails or phones the company. **Stop** works until the email leaves, and during a call.
-5. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
-6. You get an evidence pack, with a copy in Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
+3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you.
+4. You press **Approve** on the exact email or call. One yes allows one action, once.
+5. It emails or phones the company. **Stop** works until the email leaves, and during a call.
+6. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
+7. You get an evidence pack, with a copy in Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
 
 ## Safety rules
 
 - Plain code holds the approval lock. AI cannot approve, send or cancel.
+- AI can suggest a contact, but plain code only accepts one that is written on the company's own website, and you see it before you approve.
 - AI can only lower a result to "Not proven". It can never raise one.
 - Fees, pauses, upgrades and offers cannot be approved at all.
 - If a send might have gone out, it asks you. It never repeats it by itself.
@@ -57,6 +59,7 @@ To run on your own computer instead: set the same values and use `python -m toll
 - Without Gmail, it only sees new charges when you send a statement.
 - Many companies only accept email from your own address. Use "I'll send it from my own email" for those.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
+- To look up how to cancel, the company's name is sent to Anthropic, which searches the web.
 - A statement you send passes through Telegram. PDFs that need AI are also sent to Anthropic, with long card numbers hidden.
 
 ## Tests
