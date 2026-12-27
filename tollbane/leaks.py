@@ -1,4 +1,5 @@
 """The leak checks. Plain arithmetic on saved charges, no AI."""
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from statistics import median
@@ -13,6 +14,16 @@ SIGNS = {"USD": "$", "GBP": "£", "EUR": "€", "NGN": "₦"}
 def money(cents, currency):
     sign = SIGNS.get(currency)
     return f"{sign}{cents / 100:,.2f}" if sign else f"{cents / 100:,.2f} {currency}"
+
+
+def brand(key):
+    """"spotifypremium" and "spotify" are the same company."""
+    return re.sub(r"(?<=\w{3})(?:pro|professional|premium|plus|standard|basic|individual|family|teams?|business|personal|unlimited)$", "", key)
+
+
+def price(sub):
+    """A trial can become a subscription before anyone knows what it costs."""
+    return f"{money(sub['cents'], sub['currency'])} a {NAMES[sub['period_days']]}" if sub["cents"] else "Price not shown"
 
 
 def yearly(sub):
@@ -80,7 +91,8 @@ def scan(store):
     with store.tx():
         for (key, currency), charges in groups.items():
             found = analyse(charges) or _told(charges)
-            old = store.one("SELECT * FROM subscriptions WHERE company_key=? AND currency=?", key, currency)
+            old = store.one("SELECT * FROM subscriptions WHERE company_key=? AND currency=?", key, currency) \
+                or next((s for s in store.all("SELECT * FROM subscriptions WHERE cents=0") if brand(s["company_key"]) == brand(key)), None)     # it began as a trial with no price
             if not found and not old:
                 continue
             last = found["main"][-1] if found else charges[-1]
@@ -93,8 +105,8 @@ def scan(store):
                     last["date"], next_bill).lastrowid
             else:
                 sub_id = old["id"]
-                store.run("UPDATE subscriptions SET cents=?, period_days=?, last_charge=?, next_bill=? WHERE id=?",
-                          last["cents"], period, last["date"], next_bill, sub_id)
+                store.run("UPDATE subscriptions SET company_key=?, cents=?, currency=?, period_days=?, last_charge=?, next_bill=? WHERE id=?",
+                          key, last["cents"], currency, period, last["date"], next_bill, sub_id)
             sub = store.sub(sub_id)
             for kind, k, text in _leaks(sub, found, charges, _covered(store, charges)):
                 if store.run("INSERT OR IGNORE INTO leaks(sub_id,kind,key,text,at) VALUES(?,?,?,?,?)",

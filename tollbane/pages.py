@@ -192,7 +192,7 @@ def scanning(state, token, telegram):
     read, total = state.get("read", 0), state.get("total", 0)
     return flow(1, head("Reading", "the small print.", "Looking for subscriptions, trials and price rises in your Gmail.")
                 + f'''<div class="card pad" data-watch="/scan/state" data-mark="running" data-progress><div class="meter" role="progressbar" aria-label="Emails checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{100 * read // total if total else 0}"><i style="width:{max(4, 100 * read // total) if total else 4}%"></i></div>
-<p class="row p17" style="justify-content:space-between"><span>Emails checked</span><strong data-count>{f"{read} of {total}" if total else "Searching…"}</strong></p><p class="s">Only the company, price and date of what you pay for are kept.</p></div>
+<p class="row p17" style="justify-content:space-between"><span>Emails checked</span><strong data-count>{f"{read} of {total}" if total else "Searching…"}</strong></p><p class="s">Only the company, price and date of your subscriptions and trials are kept.</p></div>
 <p class="p center">You can leave this page.{" The results will come to Telegram too." if telegram else " Come back to Overview in a minute."}</p>''')
 
 
@@ -224,27 +224,33 @@ def add(token, first):
 <section class="card pad gold">{tint("upload", True)}<p class="p p17">A CSV or PDF from your bank. It’s read once and not kept. Three months or more works best.</p>
 <form class="drop" data-upload="/statement" data-token="{token}"><input class="sr" type="file" id="file" accept=".csv,.tsv,.txt,.pdf,text/csv,application/pdf">
 <label class="btn big" for="file">{icon("file", 19)}Choose a file</label><span class="s wide">or drop it here</span></form>
-<p class="bad" role="alert" hidden data-error></p><p role="status" class="p center" hidden data-status>Reading your statement…</p>
-{press("Try it with an example statement", "/sample", token, "white full", busy="Reading…")}</section>'''
+<p class="bad" role="alert" hidden data-error></p><p role="status" class="p center" hidden data-status>Reading your statement…</p></section>'''
     if first:
         return flow(1, body + '<p class="center"><a href="/home" style="display:inline-block;padding:12px;font-weight:500">Skip for now</a></p>')
     return f'{back()}{body}'
 
 
-def found(info, subs, currency, others):
+def found(info, subs, currency, others, spotted=()):
     note = "".join(f'<p class="note">{e(n)}</p>' for n in info["notes"])
     read = (f'Checked {info["emails"]} emails. Only the company, price and date are kept.' if "emails" in info
             else f'Read {info["rows"]} payments, {day(info["start"])} to {day(info["end"], True)}. The file wasn’t kept.')
+    more = ""
+    if spotted:
+        rows = "".join(f'<li class="row g16" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br><span class="p">{e(line)}</span></span></li>'
+                       for i, (s, line, _, _) in enumerate(spotted))
+        more = f'<section class="card pad"><h2 class="sm">Trials and plans</h2><ul class="lines">{rows}</ul>{"" if subs else link("Have a look", "/home", "big full", "arrow")}</section>'
+    if not subs and spotted:
+        return flow(1, head("Trials and plans", "to check.", read) + more + note)
     if not subs:
         return flow(1, head("Nothing looks", "wrong.", read) + note + f'<p class="center">{link("Go to overview", "/home", "big", "arrow")}</p>')
     total = sum(yearly(s) for s, _ in subs if s["currency"] == currency)
     rows = "".join(f'<li class="row g16" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br>'
                    f'<span class="p">{e(why)}</span></span><strong class="p17">{money(s["cents"], s["currency"])}</strong></li>' for i, (s, why) in enumerate(subs))
-    more = f'<p class="p center">{others} other repeat charge{"s look" if others != 1 else " looks"} normal.</p>' if others else ""
+    normal = f'<p class="p center">{others} other repeat charge{"s look" if others != 1 else " looks"} normal.</p>' if others else ""
     n = len(subs)
     return flow(1, f'<div class="col mid g30"><h1 class="xl"><span class="sum">{money(total, currency)}</span></h1><p class="lead" style="font-size:20px;max-width:32ch">a year, on '
                    f'{n} charge{"s" if n != 1 else ""} that need{"" if n != 1 else "s"} a decision from you.</p></div><section class="card pad"><ul class="lines">{rows}</ul>'
-                   f'{link("Decide one by one", "/home", "big full", "arrow")}</section>{note}<p class="p center">{read}</p>{more}')
+                   f'{link("Decide one by one", "/home", "big full", "arrow")}</section>{more}{note}<p class="p center">{read}</p>{normal}')
 
 
 # home ------------------------------------------------------------------------------------------------
@@ -260,7 +266,15 @@ def home(data, token):
     if not data["any"]:
         return f'''{two("Nothing to look at", "<em>just yet.</em>", "l")}<p class="lead" style="font-size:19px;max-width:44ch">Tollbane hasn’t found anything you pay for regularly. Scan again after your next receipt, or send a bank statement.</p>{look}'''
     decide, n = data["decide"], len(data["decide"])
-    top = two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{money(data["total"], data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
+    urgent = [x for x in data["spotted"] if x[0]["kind"] in ("trial", "renewal", "price_up")]
+    others = [x for x in data["spotted"] if x not in urgent]
+    t = sum(x[0]["kind"] == "trial" for x in urgent)
+
+    def noticed(title, text, rows):
+        items = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h3 class="h3">{e(s["company"])}</h3>{pill("no" if near else "idle", soon) if soon else ""}</div><p>{e(line)}</p></div>
+<div class="acts">{press("Cancel it", f"/spot/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/spot/{s['id']}/keep", token, "white")}</div></li>''' for s, line, soon, near in rows)
+        return f'<section class="col g16"><div class="col g8"><h2 class="sm">{title}</h2><p class="p">{text}</p></div><ul class="col g12">{items}</ul></section>' if rows else ""
+    top = two(f'{t} free trial{"s" if t != 1 else ""}', "<em>to check.</em>", "l") if t and not n else two("Worth a look.", "<em>Nothing urgent.</em>", "l") if data["spotted"] and not n else two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{money(data["total"], data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
     saved = f'<p class="lead" style="font-size:19px">Already cancelled: <mark>{money(data["saved"], data["currency"])} a year</mark></p>' if data["saved"] else ""
     cards = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{e(why)}</p><p class="s">{e(data["next"](s))}</p></div>
 <p class="price"><b>{money(s["cents"], s["currency"])}</b><br> a {leaks.NAMES[s["period_days"]]}</p>
@@ -268,7 +282,9 @@ def home(data, token):
     rest = "".join(f'''<li><a class="row g16" href="/sub/{s["id"]}" style="flex-wrap:wrap;text-decoration:none">{tile(s["company"])}<span style="flex:1 1 180px;min-width:0"><strong class="p17">{e(s["company"])}</strong><br>
 <span class="p">{e(line)}</span></span>{pill(kind, label)}</a></li>''' for s, line, kind, label in data["rest"])
     ask = f'<a class="note row g12" href="/approvals" style="text-decoration:none">{icon("approve", 21)}<span class="fill"><strong>{data["waiting"]} waiting for your yes.</strong> Nothing is sent until you approve it.</span>{icon("arrow", 19)}</a>' if data["waiting"] else ""
-    return (f'<div class="col g16">{top}{saved}</div>{ask}{look}<ul class="col g12">{cards}</ul>'
+    return (f'<div class="col g16">{top}{saved}</div>{ask}{look}{noticed("Trials and renewals" if t else "Coming up", "Cancel before the date if you don’t want to pay.", urgent)}'
+            + (f'<section class="col g16">{'<h2 class="sm">Needs a decision</h2>' if data["spotted"] else ""}<ul class="col g12">{cards}</ul></section>' if cards else "")
+            + noticed("You may also have these", "Tollbane saw an email about them, but no receipt.", others)
             + (f'<section class="col g16"><h2 class="sm">Under way and done</h2><ul class="lines">{rest}</ul></section>' if rest else "")
             )
 
@@ -421,7 +437,7 @@ def approvals(show, counts, rows, token):
         badge, note, button = line(a)
         what = {"cancel": "Cancel", "followup": "Ask again:", "dispute": "Dispute"}[a["action"]]
         items += f'''<li class="item">{tile(a["company"])}<div style="flex:1 1 220px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{what} {e(a["company"])}</h2>{badge}</div>
-<p class="p">{money(a["cents"], a["currency"])} a {leaks.NAMES[a["period_days"]]}</p><p class="s">{note}</p></div>{button}</li>'''
+<p class="p">{leaks.price(a)}</p><p class="s">{note}</p></div>{button}</li>'''
     empty = {"waiting": "Nothing is waiting for you. When you choose to cancel something, the exact email shows up here first.", "approved": "You haven’t approved anything yet.", "rejected": "You haven’t rejected anything."}[show]
     return f'''{two("Nothing leaves", "<em>without your yes.</em>")}<nav class="tabs" aria-label="Approvals">{tabs}</nav>{f'<ul class="col g12">{items}</ul>' if items else f'<p class="band p17">{empty}</p>'}'''
 
@@ -456,7 +472,7 @@ def proven(sub, proof, watch):
     return f'''{back()}<div class="col g16 start">{pill("yes", "Proven" if company else "Confirmed by you")}{two(f"{name} is", "<em>cancelled.</em>", "l")}{by}</div>{quote(proof) if proof and proof["text"] else ""}
 <ul class="wrapf" style="gap:18px 32px">{doc("file", "Receipt", "One page to show anyone")}{doc("mail", "Their reply", "Exactly as it arrived")}{doc("history", "Every step", "From your yes to theirs")}</ul>
 <div class="wrapf g12">{link("Download the evidence", f"/sub/{i}/evidence", "big", "download")}{link("Back to overview", "/home", "white big")}</div>
-<div class="band p17"><strong>That’s {money(yearly(sub), sub["currency"])} a year.</strong> {e(watch)}.</div>'''
+<div class="band p17">{f'<strong>That’s {money(yearly(sub), sub["currency"])} a year.</strong> ' if sub["cents"] else ""}{e(watch)}.</div>'''
 
 
 def dispute(sub, late, letter):
@@ -467,7 +483,7 @@ def dispute(sub, late, letter):
 
 
 def kept(sub, watch, token):
-    return f'''{back()}<div class="col g16 start">{pill("idle", "Keeping")}{two("You’re keeping", f"<em>{e(sub['company'])}.</em>")}<p class="p p17">{money(sub["cents"], sub["currency"])} a {leaks.NAMES[sub["period_days"]]}. Tollbane will still tell you if the price goes up.</p></div>
+    return f'''{back()}<div class="col g16 start">{pill("idle", "Keeping")}{two("You’re keeping", f"<em>{e(sub['company'])}.</em>")}<p class="p p17">{leaks.price(sub)}. Tollbane will still tell you if the price goes up.</p></div>
 <div>{press("Cancel it after all", f"/sub/{sub['id']}/cancel", token, busy="Looking up…")}</div>'''
 
 
@@ -555,7 +571,7 @@ def message(first, second, text, button="Go home", href="/"):
 
 def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
-<li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt” and “subscription”. It keeps the company, price and date of what you pay for regularly, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
+<li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt”, “subscription” and “trial”. It keeps the company, price and date of your subscriptions, trials and plans, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
 <li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>
 <li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
@@ -586,7 +602,7 @@ def landing(signed_in, bot_url, practice, closed, google=False):
     tries = [("“You’re all set! Thanks for reaching out.”", "“You’re all set! Thanks for reaching out.”", "no", "Not proof", "It never says cancelled.", "There’s nothing here to highlight. Tollbane writes back and asks for a clear answer."),
              ("“We’ve paused your account for 3 months.”", "“We’ve paused your account for 3 months.”", "no", "Not proof", "A pause isn’t a cancellation.", "The charges would start again. Tollbane asks them to cancel instead."),
              ("“We’ll process your request within 5 days.”", "“We’ll process your request within 5 days.”", "idle", "Waiting", "A promise, not a result.", "Tollbane keeps watching and tells you when the real answer comes."),
-             ("“Your membership has been cancelled. Reference FG‑48213.”", "“Your membership <mark>has been cancelled</mark>. Reference <mark>FG‑48213</mark>.”", "yes", "Proof", "Clear, with nothing left open.", "It came from the company’s own address and has a reference number. Tollbane keeps it for you.")]
+             ("“Your membership has been cancelled.”", "“Your membership <mark>has been cancelled</mark>.”", "yes", "Proof", "Clear, with nothing left open.", "It came from the company’s own address. Tollbane keeps it for you, with any reference number.")]
     buttons = "".join(f'<button type="button" aria-pressed="{"true" if i == 3 else "false"}" data-try="{i}">{t[0]}</button>' for i, t in enumerate(tries))
     answers = "".join(f'<div class="ans" data-ans="{i}"{"" if i == 3 else " hidden"}><p class="m">{t[1]}</p><div class="col g8 start">{pill(t[2], t[3])}<h3 class="h3" style="font-size:21px">{t[4]}</h3><p class="p p17">{t[5]}</p></div></div>'
                       for i, t in enumerate(tries))
@@ -594,21 +610,21 @@ def landing(signed_in, bot_url, practice, closed, google=False):
 <a class="go" href="{go}"><i class="dot"></i>{"Open" if signed_in else "Sign in"}</a></nav>
 <div class="col mid" style="gap:26px;padding-top:clamp(28px,3.4vw,46px)">{two("Cancel for good.", "<em>Get it in writing.</em>", "xl")}<p class="lead" style="max-width:31ch;font-size:clamp(19px,1.75vw,24px)">Tollbane finds what you forgot you pay for, cancels it when you say yes, and gets the company to confirm.</p>{cta}{code("On a laptop? Scan to chat") if not closed else ""}</div>
 <div class="stage"><div class="side"><p class="p center">What companies say</p><div class="card"><h2 class="h3">Their reply</h2><p class="p">“You’re all set!”</p><p class="p">“We’ve paused your account.”</p><p class="p">“We got your request.”</p></div></div>
-<div class="cut"><div style="max-width:340px;margin:0 auto">{phone(msg("/scan", "me") + msg("4 charges need a look. They cost you $1,163.76 a year.") + msg("<strong>Fitgym</strong><br>$40.00 a month. Still using it?") + keys("Cancel it", "Keep") + msg("Cancel it", "me") + msg("Here’s the email I’ll send. Is it okay?"))}</div></div>
-<div class="side"><p class="p center">What Tollbane accepts</p><div class="card"><h2 class="h3">Real proof</h2><p>“Your membership has been <mark>cancelled</mark>.”</p><p>Reference <mark>FG‑48213</mark></p><p>From their own address</p></div></div></div></div></header>
+<div class="cut"><div style="max-width:340px;margin:0 auto">{phone(msg("/scan", "me") + msg("I looked through your Gmail. Some charges need a decision from you.") + msg("<strong>Your old gym</strong><br>Still charging every month. Are you using it?") + keys("Cancel it", "Keep") + msg("Cancel it", "me") + msg("Here’s the email I’ll send. Is it okay?"))}</div></div>
+<div class="side"><p class="p center">What Tollbane accepts</p><div class="card"><h2 class="h3">Real proof</h2><p>“Your membership has been <mark>cancelled</mark>.”</p><p>With a reference number</p><p>From their own address</p></div></div></div></div></header>
 <main><section class="sec" style="background:radial-gradient(ellipse 52% 74% at 50% 62%,#ffec94 0%,rgba(255,250,225,0) 72%)"><div class="wrap col mid" style="gap:36px"><h2 class="become xl"><s>“All set!”</s><i role="img" aria-label="becomes">{icon("arrow", 26)}</i><em>Cancelled</em></h2>
 <p class="lead" style="max-width:42ch">A friendly reply isn’t a cancellation. Tollbane keeps asking until the company says it clearly.</p><div class="chips wrapf g12" style="justify-content:center"><span>{icon("file", 18)}Finds the charges</span><span>{icon("mail", 18)}Writes the email</span><span>{icon("phone", 18)}Makes the call</span><span>{icon("check", 18)}Keeps the proof</span></div></div></section>
 <section id="how" class="sec alt"><div class="wrap duo"><div class="words"><span class="chip">How it works</span>{two("You say yes.", "<em>Tollbane does the rest.</em>", "l", "h2")}<ol class="how col g8" style="margin-left:-8px">
 <li>{tint("file")}<div><h3 class="h3">Show it your charges</h3><p class="p">{"Connect Gmail and it finds your receipts. Or send a bank statement. No bank login." if google else "Send a bank statement here or in Telegram. No bank login."}</p></div></li><li class="on">{tint("check", True)}<div><h3 class="h3">Approve the exact words</h3><p class="p">You see the whole email or call first. One yes covers that one action, once.</p></div></li>
 <li>{tint("mail")}<div><h3 class="h3">Get the proof</h3><p class="p">It checks the reply, asks again if it’s vague, and keeps the evidence for you.</p></div></li></ol></div>
-<div class="halo">{phone(msg("I found an email address on Fitgym’s own site: <strong>help@fitgym.example</strong>") + msg("Please cancel my Fitgym subscription and stop all future charges. Please reply with a clear statement and a reference number.", "ring2") + keys("Approve", "No") + msg("Approve", "me") + msg("Sending in 15 seconds. You can still stop it."))}<div class="card float" style="left:-64px;bottom:-62px"><span class="chip">Approved once</span><p class="s">This yes can’t be used for anything else.</p></div></div></div></section>
+<div class="halo">{phone(msg("I found an email address on the gym’s own website.") + msg("Please cancel my subscription and stop all future charges. Please reply with a clear statement and a reference number.", "ring2") + keys("Approve", "No") + msg("Approve", "me") + msg("Sending in 15 seconds. You can still stop it."))}<div class="card float" style="left:-64px;bottom:-62px"><span class="chip">Approved once</span><p class="s">This yes can’t be used for anything else.</p></div></div></div></section>
 <section id="proof" class="sec"><div class="wrap col mid g44"><div class="col mid g24"><span class="chip">What counts as proof</span>{two("Tap a reply.", "<em>See if it counts.</em>", "l", "h2")}</div><div class="try"><div>{buttons}</div><div class="card" aria-live="polite">{answers}</div></div></div></section>
 <section class="sec alt"><div class="wrap col mid" style="gap:52px"><div class="col mid g24"><span class="chip">Every step of the way</span>{two("Before, during and", "<em>after you cancel.</em>", "l", "h2")}</div><div class="three">
-{num(1, 0, "Before", "See what you pay", fact("file", "Trials that turned paid", "The $1 trial that became $29 a month.", "h4") + fact("clock", "Price rises", "It went up and nobody told you.", "h4"))}
+{num(1, 0, "Before", "See what you pay", fact("file", "Trials that turned paid", "The cheap trial that became a monthly bill.", "h4") + fact("clock", "Price rises", "It went up and nobody told you.", "h4"))}
 {num(2, 1, "During", "Cancel with a yes", fact("mail", "Finds how to reach them", "Only from the company’s own website.", "h4") + fact("stop", "Stop at any moment", "Right up until the email leaves.", "h4"))}
 {num(3, 0, "After", "Know it’s over", fact("check", "Proof you can keep", "Their words, a reference and every step.", "h4") + fact("alert", "It checks again", "Send your next statement and it looks for them.", "h4"))}</div></div></section>
-<section class="sec"><div class="wrap duo"><div class="halo"><div class="phone lock"><div class="chat"><div class="time">Thursday, 28 January<b>8:00</b></div>{push("Fitgym charged you $40.00 after it confirmed cancelling.")}{push("Your letter to the bank is ready, with the proof attached.")}</div></div>
-<div class="card float" style="right:-34px;bottom:58px"><h3 class="sm">Letter ready</h3><p class="s">Fitgym, $40.00<br>Reference <mark>FG‑48213</mark></p></div></div><div class="words"><span class="chip">After the goodbye</span>{two("If they charge you again,", "<em>you’ll be ready.</em>", "l", "h2")}
+<section class="sec"><div class="wrap duo"><div class="halo"><div class="phone lock"><div class="chat"><div class="time">After the next billing date<b>8:00</b></div>{push("Your old gym charged you after it confirmed cancelling.")}{push("Your letter to the bank is ready, with the proof attached.")}</div></div>
+<div class="card float" style="right:-34px;bottom:58px"><h3 class="sm">Letter ready</h3><p class="s">With the date they confirmed, <mark>in their own words</mark></p></div></div><div class="words"><span class="chip">After the goodbye</span>{two("If they charge you again,", "<em>you’ll be ready.</em>", "l", "h2")}
 <p class="lead" style="max-width:40ch">After the next billing date, Tollbane asks for your new statement and checks that the charges really stopped.</p><div class="col" style="gap:22px">{fact("clock", "It remembers the date", "You don’t have to.")}{fact("file", "It writes the dispute letter", "With their own words as evidence.")}{fact("lock", "You stay in charge", "It never contacts your bank. You send it.")}</div></div></div></section>
 <section class="trust" aria-label="Promises"><div class="wrap"><div class="row">{tint("check", small=True)}Nothing without your yes</div><div class="row">{tint("lock", small=True)}No bank login</div><div class="row">{tint("file", small=True)}Statements aren’t kept</div><div class="row">{tint("trash", small=True)}Erase everything any time</div></div></section>
 <section id="faq" class="sec alt faq"><div class="wrap col g44" style="max-width:860px"><div class="col mid g24"><span class="chip">Questions</span>{two("Good", "<em>questions.</em>", "l", "h2")}</div><div class="col g12">
@@ -620,4 +636,4 @@ def landing(signed_in, bot_url, practice, closed, google=False):
 {faq("How do I leave Tollbane?", "One button in Settings. No call, no survey, no offers.")}</div></div></section>
 <section class="end"><div class="wrap col mid g30">{two("Stop paying for things", "you <em>don’t use.</em>", "xl", "h2")}<p class="lead">{"No password. No bank login. Just connect your Gmail." if google else "No password. No bank login. Just your Telegram."}</p>{cta}</div></section></main>
 <footer class="footer"><div class="wrap wrapf" style="gap:8px 28px;align-items:center;justify-content:space-between"><div class="wrapf row g16"><a class="logo" href="/">{tick(21)}tollbane</a><span class="p">Built by Ultraviolet</span></div>
-<div class="wrapf" style="gap:0 24px"><a href="/privacy">Privacy</a><a href="https://github.com/Ultraviolet01/Tollbane">GitHub</a><a href="{e(bot_url)}">Telegram</a></div><p class="s" style="flex-basis:100%">The companies, people and amounts on this page are examples.</p></div></footer>'''
+<div class="wrapf" style="gap:0 24px"><a href="/privacy">Privacy</a><a href="https://github.com/Ultraviolet01/Tollbane">GitHub</a><a href="{e(bot_url)}">Telegram</a></div><p class="s" style="flex-basis:100%">The chats and replies on this page are examples.</p></div></footer>'''

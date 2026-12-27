@@ -7,16 +7,17 @@ import shutil
 from datetime import date, timedelta
 from html import escape as e
 
-from . import checker, evidence, leaks, lock, reader
+from . import checker, evidence, leaks, lock, reader, spots
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
 from .services import ServiceError
 
 ICONS = {"after_cancel": "🚨", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
+SPOTS = {"trial": "🎁", "renewal": "🗓", "price_up": "📈", "plan": "📦", "failed": "💳"}
 HELP = ("<b>What I can do</b>\n"
         "📄 Send me a bank statement (CSV or PDF) and I'll look for leaks.\n\n"
-        "/scan  look through your Gmail for subscriptions\n/subs  your subscriptions\n/approvals  what is waiting for your yes\n/status  the scoreboard\n/history  everything I've done\n"
+        "/scan  look through your Gmail for subscriptions and trials\n/subs  your subscriptions\n/approvals  what is waiting for your yes\n/status  the scoreboard\n/history  everything I've done\n"
         "/trial <i>name date price</i>  warn me before a trial bills\n/account  the name and email companies know you by\n"
         "/proof <i>number</i>  get the evidence for one subscription\n/delete  erase everything\n\n"
         "I never cancel, send or call without your yes.")
@@ -171,6 +172,14 @@ class Bot:
             return self._edit(mid, f"🛑 {e(self.worker.stop(number))}")
         if kind == "erase":
             return self._erase(args)
+        if kind in ("spotcancel", "spotkeep"):
+            row = self.store.one("SELECT * FROM spotted WHERE id=?", number)
+            if row and kind == "spotkeep":
+                spots.dismiss(self.store, row)
+                self.say(f"👍 Keeping <b>{e(row['company'])}</b>. I won't mention it again.")
+            elif row:
+                self._cancel(spots.subscription(self.store, row, self.cfg.currency))
+            return
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
@@ -200,7 +209,7 @@ class Bot:
             return self.say("That one is already cancelled.")
         self.store.log("choice", "cancel", sub["company"], sub["id"])
         if not self.store.get("profile"):
-            return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
+            return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Your Name, you@example.com</code>")
         known = self.company(sub)
         if not known and self.services.ai:
             self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
@@ -298,7 +307,7 @@ class Bot:
 
     def _card(self, a, payload, sub):
         """Shows the exact request with its Approve button."""
-        action, route, to, price = a["action"], payload["route"], payload["to"], money(sub["cents"], sub["currency"])
+        action, route, to, price = a["action"], payload["route"], payload["to"], leaks.price(sub)
         if route == "own":
             copy = f"\n<b>Cc:</b> <code>{e(payload['cc'])}</code>" if payload.get("cc") else ""
             return self.say(f"✉️ <b>Send this from {e(payload['email'])}</b>\nCompanies trust the email that's on your account. Tap each part to copy it.\n\n"
@@ -441,7 +450,7 @@ class Bot:
         m = EMAIL.search(text)
         name = re.sub(r"\s+", " ", EMAIL.sub("", text)).strip(" ,;<>") if m else ""
         if not m or not name or len(name) > 80:
-            return self.say("I need both, like this: <code>Ada Obi, ada@example.com</code>")
+            return self.say("I need both, like this: <code>Your Name, you@example.com</code>")
         self.save_profile(name, m[0])
         self.store.put("pending", {})
         self.say(f"Saved: {e(name)}, {e(m[0])}.")
@@ -455,7 +464,7 @@ class Bot:
                  + self.tag + "\n" + HELP)
 
     def _account(self, _):
-        self._ask("profile", None, "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
+        self._ask("profile", None, "What name and email are on your accounts?\nFor example: <code>Your Name, you@example.com</code>")
 
     def _scan(self, _):
         gmail = self.services.gmail
@@ -465,12 +474,37 @@ class Bot:
             return self.say("🔎 Looking through your Gmail for subscriptions, trials and price rises. I'll tell you when I'm done.")
         self.say("I'm already looking. I'll tell you when I'm done." if self.scanner.busy else "I can't scan right now. Please try again later.")
 
-    def scanned(self, found, emails, alone=False):
+    def scanned(self, found, seen, emails, alone=False):
         """Called when a Gmail scan ends."""
-        if alone and not found:
+        if alone and not found and not seen:
             return                                        # a weekly look that found nothing is not worth a message
         self.say(("🗓 <b>Your weekly scan found something.</b>\n" if alone else "") + f"✅ I checked {emails} email{'s' if emails != 1 else ''} in your Gmail. I keep only the company, price and date." + ("" if alone else " I'll look again every week." if self.store.get("weekly", True) else ""))
-        self._report(found)
+        if found or not seen:
+            self._report(found)
+        self._noticed(seen)
+
+    def spot_line(self, s):
+        """What is known about a trial, plan or notice, in one sentence. Shared with the website."""
+        when = lambda iso: f"{int(iso[8:10])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(iso[5:7]) - 1]}"
+        cost, past = spots.price(s), s["ends"] and s["ends"] < self.store.now()[:10]
+        if cost and s["period"]:
+            cost += f" a {leaks.NAMES[s['period']]}"
+        if s["kind"] == "trial":
+            ends = f"Free trial ended {when(s['ends'])}." if past else f"Free trial ends {when(s['ends'])}." if s["ends"] else f"Free trial. End date not shown in the email from {when(s['seen'])}."
+            return ends + (f" Then {cost}." if cost else " Price not shown.")
+        if s["kind"] == "renewal":
+            return f"Renews {when(s['ends'])}. " + (f"{cost}." if cost else "Price not shown.")
+        if s["kind"] == "price_up":
+            return f"Price goes up{f' to {cost}' if cost else ''}{f' on {when(s["ends"])}' if s['ends'] else ''}." + ("" if cost else " New price not shown.")
+        if s["kind"] == "failed":
+            return f"A payment failed on {when(s['seen'])}, so you may still have this plan." + (f" {cost}." if cost else " Price not shown.")
+        return f"An email from {when(s['seen'])} says you have a plan." + (f" {cost}." if cost else " Price not shown.")
+
+    def _noticed(self, seen):
+        for s in seen[:10]:
+            self.say(f"{SPOTS[s['kind']]} <b>{e(s['company'])}</b>\n{e(self.spot_line(s))}", [[b("✂️ Cancel it", f"spotcancel:{s['id']}"), b("👍 Keep", f"spotkeep:{s['id']}")]])
+        if len(seen) > 10:
+            self.say(f"And {len(seen) - 10} more. They are all on your Overview page.")
 
     def _approvals(self, _):
         rows = self.store.all("SELECT * FROM approvals WHERE status='pending' AND expires_at>? ORDER BY id", self.store.now())
@@ -481,16 +515,18 @@ class Bot:
             self._card(a, p, sub) if a["action"] != "dispute" else self._dispute(sub)
 
     def _subs(self, _):
-        subs = self.store.all("SELECT * FROM subscriptions ORDER BY status, company")
-        if not subs:
+        subs, seen = self.store.all("SELECT * FROM subscriptions ORDER BY status, company"), spots.visible(self.store)
+        if not subs and not seen:
             return self.say("I don't know any subscriptions yet. Use /scan to look in your Gmail, or send me a bank statement.")
         lines = []
         for s in subs:
             state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
             watch = leaks.watch_state(self.store, s)
-            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {money(s['cents'], s['currency'])} / {leaks.NAMES[s['period_days']]}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
+            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
         rows = [[b(f"✂️ Cancel {s['company']}"[:40], f"cancel:{s['id']}")] for s in subs if s["status"] in ("active", "keep", "unsure", "not_proven")]
-        self.say("\n".join(lines), rows[:20])
+        if subs:
+            self.say("\n".join(lines), rows[:20])
+        self._noticed(seen)
 
     def _status(self, _):
         count = {r["status"]: r["n"] for r in self.store.all("SELECT status, count(*) n FROM subscriptions GROUP BY status")}
@@ -517,9 +553,10 @@ class Bot:
         if not ends or ends <= self.store.clock().date():
             return self.say("Tell me the name, the date it starts charging, and the price:\n<code>/trial Netflix 2027-01-15 15.99</code>")
         due = max(self.store.clock().date(), ends - timedelta(days=2)).isoformat()
-        cost = f" for {m[3]}" if m[3] else ""
-        self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(NULL,'trial',?,?)", due, f"Your {m[1]} trial starts charging{cost} on {m[2]}. Cancel now if you don't want it.")
-        self.store.log("trial guard set", "ok", f"{m[1]} {m[2]}")
+        cost = reader.parse_amount(m[3]) if m[3] else None
+        currency = next((c for s, c in reader.SYMBOLS.items() if s in (m[3] or "")), self.cfg.currency)
+        self.store.run("UPDATE spotted SET done=0 WHERE company_key=? AND kind='trial'", leaks.brand(reader.company_of(m[1])[1]))
+        spots.add(self.store, "trial", m[1][:60], self.store.clock().date(), ends, cost[0] if cost else None, currency)
         self.say(f"🎁 I'll warn you on {due}, before <b>{e(m[1])}</b> starts charging.")
 
     def _proof(self, rest):

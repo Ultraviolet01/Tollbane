@@ -13,8 +13,8 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 ## What it does
 
-1. You connect Gmail and it looks through your Gmail for receipts. It keeps only the company, price and date. You can add a bank statement (CSV or PDF), which is read in memory and not stored.
-2. It finds repeat charges, trials that became paid, price rises, double charges, and charges after cancelling.
+1. You connect Gmail and it looks through your Gmail for receipts, free trials, renewals, price rises and plans. It keeps only the company, price and date, and says so when an email doesn't show one. You can add a bank statement (CSV or PDF), which is read in memory and not stored.
+2. It finds repeat charges, trials about to charge you, trials that became paid, price rises, double charges, and charges after cancelling.
 3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you.
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
 5. It emails or phones the company. **Stop** works until the email leaves, and during a call.

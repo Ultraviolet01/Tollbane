@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from . import checker, evidence, lock
+from . import checker, evidence, lock, spots
 from .db import iso
 from .leaks import GRACE
 from .services import ServiceError
@@ -36,8 +36,10 @@ class Worker:
         self._read_mail()
         self._nudge()
         for r in self.store.all("SELECT * FROM reminders WHERE done=0 AND due<=?", now[:10]):
-            self.ui.reminder(r)
             self.store.run("UPDATE reminders SET done=1 WHERE id=?", r["id"])
+            if spots.outdated(self.store, r):
+                continue
+            self.ui.reminder(r)
             self.store.log("reminder sent", "ok", r["text"], r["sub_id"])
 
     def busy(self):

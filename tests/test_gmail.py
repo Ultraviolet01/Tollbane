@@ -89,7 +89,7 @@ def google(clock, monkeypatch):
 
 class Reader:
     """Stands in for Claude: reads the simple receipts these tests write. `lies` are added to every answer."""
-    lies, down = [], False
+    lies, down, said = [], False, []                      # `said` is what it answers about each notice()
 
     def read_receipts(self, emails):
         if self.down:
@@ -99,7 +99,10 @@ class Reader:
             hit = re.search(r"(\w+) (charged|will charge) you (?:USD|\$) ?([\d.]+) (monthly|yearly|once)(?: on (\S+))?", m["text"])
             if hit:
                 out.append({"email": i, "kind": "charge" if hit[2] == "charged" else "upcoming", "company": hit[1], "amount": hit[3], "currency": "USD",
-                            "every_days": {"monthly": 30, "yearly": 365, "once": 0}[hit[4]], "date": hit[5] or ""})
+                            "every_days": {"monthly": 30, "yearly": 365, "once": 0}[hit[4]], "date": hit[5] or "", "in_days": -1})
+            hit = re.search(r"#(\d+)$", m["text"])
+            if hit:
+                out.append({"email": i, "amount": "", "currency": "", "every_days": 0, "date": "", "in_days": -1, **self.said[int(hit[1])]})
         return out + self.lies
 
     def find_contact(self, company):
@@ -197,7 +200,7 @@ def test_telegram_first_must_still_connect_gmail(house, google):
     assert "One more step:" in b.text
     for path in ("/home", "/approvals", "/settings", "/add", "/sub/1"):
         assert b.get(path, follow=False).where == "/connect"
-    assert b.post("/sample", follow=False).where == "/connect"
+    assert b.post("/scan", follow=False).where == "/connect"
     with_google(house, b)
     assert house.accounts.person(ADA)["google_id"] == "id-ada@gmail.com" and "Overview" in b.get("/home").text
     b2 = with_google(house)                               # from now on Google alone opens the same account
@@ -327,7 +330,7 @@ def test_an_older_database_still_opens(tmp_path, clock):
 
 def test_the_ai_is_not_believed_without_the_email(house, google):
     google.arrive("Spotify <no-reply@spotify.com>", "Receipt", "Spotify charged you $11.99 monthly", 3)
-    base = {"email": 1, "kind": "charge", "company": "Spotify", "amount": "11.99", "currency": "USD", "every_days": 30, "date": ""}
+    base = {"email": 1, "kind": "charge", "company": "Spotify", "amount": "11.99", "currency": "USD", "every_days": 30, "date": "", "in_days": -1}
     Reader.lies = [{**base, "company": "Fitgym"}, {**base, "amount": "99.00"}, {**base, "currency": "GBP"}, {**base, "email": 9}, {**base, "amount": "free"}]
     try:
         with_google(house)
@@ -349,7 +352,7 @@ def test_what_a_scan_keeps_and_what_it_leaves(house, google, clock):
     assert [r["company"] for r in app.store.all("SELECT * FROM charges")] == ["Cloudbox"]
     assert "a year" in b.get("/found").text and "$99.00" in b.text
     note = app.store.one("SELECT * FROM reminders")
-    assert note["due"] == "2027-01-03" and "Paper will charge you 12.00 USD" in note["text"]
+    assert note["due"] == "2027-01-03" and "Paper will charge you $12.00 on 2027-01-05" in note["text"]
     opened = len(google.opened)
     google.arrive("Cloudbox <a@cloudbox.com>", "Payment receipt", "Cloudbox charged you $5.00 monthly", 0)
     b.get("/home").post("/scan")
@@ -709,3 +712,160 @@ def test_the_scan_slows_down_when_google_asks(house, google, clock):
     google.too_fast = [1] * 1000
     app.bot.scanner.start(background=False)
     assert app.bot.scanner.state["state"] == "failed" and "slow down" in app.bot.scanner.state["note"]
+
+
+# trials, plans and notices ---------------------------------------------------------------------------
+
+def notice(google, subject, text, days_ago=1, sender="Canva <no-reply@canva.com>", **said):
+    Reader.said.append({"kind": "trial", "company": "Canva", **said})
+    google.arrive(sender, subject, f"{text} #{len(Reader.said) - 1}", days_ago)
+
+
+def scanned(house, b=None):
+    b = b or with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    return b, app
+
+
+def test_a_free_trial_with_no_price_is_shown_and_warned_about(house, google, clock):
+    notice(google, "Your free trial has started", "Your Canva trial ends in 7 days.", 1, in_days=7)
+    b, app = scanned(house)
+    row = app.store.one("SELECT * FROM spotted")
+    assert (row["kind"], row["ends"], row["cents"]) == ("trial", "2027-01-02", None)
+    assert "Free trial ends 2 Jan. Price not shown." in b.get("/found").text
+    assert "1 free trial to check." in re.sub(r"(<[^>]+>|\s)+", " ", b.get("/home").text) and "In 6 days" in b.text and "$0" not in b.text
+    note = app.store.one("SELECT * FROM reminders")
+    assert note["due"] == "2026-12-31" and "The price isn't shown" in note["text"]
+
+
+def test_a_date_or_price_the_email_does_not_show_is_not_believed(house, google):
+    notice(google, "Your free trial has started", "Enjoy your Canva trial.", 1, in_days=7, date="2027-01-09", amount="12.99", currency="USD")
+    notice(google, "Trial news", "Buy a Figma sofa.", 1, company="Notion")            # another company
+    notice(google, "Your subscription", "Welcome to Figma.", 1, company="Figma")      # says nothing about a trial
+    b, app = scanned(house)
+    rows = app.store.all("SELECT * FROM spotted")
+    assert [(r["company"], r["ends"], r["cents"]) for r in rows] == [("Canva", "", None)]
+    assert "End date not shown" in b.get("/home").text and not app.store.one("SELECT 1 FROM reminders")
+
+
+def test_two_emails_about_one_trial_are_put_together(house, google, clock):
+    notice(google, "Your trial", "Your 30-day Canva trial has started. Then $12.99 a month.", 20, in_days=30, amount="12.99", currency="USD", every_days=30)
+    notice(google, "Your trial ends soon", "Your Canva trial ends on January 6, 2027.", 1, date="2027-01-06")
+    b, app = scanned(house)
+    row = app.store.one("SELECT * FROM spotted")
+    assert row["ends"] == "2027-01-06" and row["cents"] == 1299
+    assert "Free trial ends 6 Jan. Then $12.99 a month." in b.get("/home").text
+    assert app.store.one("SELECT count(*) n FROM reminders")["n"] == 1 and app.store.one("SELECT due FROM reminders")["due"] == "2027-01-04"
+
+
+def test_finished_and_paid_trials_are_not_shown(house, google, clock):
+    notice(google, "Your trial", "Your Canva trial ends in 7 days.", 5, in_days=7)
+    notice(google, "Trial cancelled", "Your Canva trial was cancelled.", 2, kind="ended")
+    notice(google, "Your trial", "Your Netflix trial ends in 7 days.", 9, "Netflix <a@netflix.com>", company="Netflix", in_days=7)
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 1)
+    notice(google, "Your trial", "Your Figma trial ends in 7 days.", 90, "Figma <a@figma.com>", company="Figma", in_days=7)
+    b, app = scanned(house)
+    from tollbane import spots
+    assert spots.visible(app.store) == [] and "Netflix" in b.get("/home").text and "Trials" not in b.text
+
+
+def test_price_rises_plans_and_failed_payments(house, google):
+    google.arrive("Netflix <a@netflix.com>", "Receipt", "Netflix charged you $15.99 monthly", 20)
+    notice(google, "Price change", "The Netflix price is now $17.99 from 5 February.", 1, "Netflix <a@netflix.com>", kind="price_up", company="Netflix", amount="17.99", currency="USD", every_days=30, date="2027-02-05")
+    notice(google, "Welcome to Canva Premium", "Your Canva plan is active.", 40, kind="plan")
+    notice(google, "Payment failed", "Your Figma payment failed. $15.00 is due.", 3, "Figma <a@figma.com>", kind="failed", company="Figma", amount="15.00", currency="USD")
+    notice(google, "Payment failed", "Your Netflix payment failed.", 30, "Netflix <a@netflix.com>", kind="failed", company="Netflix")     # and then it worked
+    b, app = scanned(house)
+    text = b.get("/home").text
+    assert "Price goes up to $17.99 a month on 5 Feb." in text
+    assert "says you have a plan. Price not shown." in text and "A payment failed on 24 Dec, so you may still have this plan. $15.00." in text
+    assert "A payment failed on 27 Nov" not in text
+    assert text.index("Price goes up") < text.index("Needs a decision") < text.index("You may also have these")
+
+
+def test_cancelling_and_keeping_a_trial(house, google, clock):
+    notice(google, "Your trial", "Your Canva trial ends in 7 days.", 0, in_days=7)
+    notice(google, "Your trial", "Your Figma trial ends in 7 days.", 0, "Figma <a@figma.com>", company="Figma", in_days=7)
+    b, app = scanned(house)
+    ids = {r["company"]: r["id"] for r in app.store.all("SELECT * FROM spotted")}
+    b.get("/home").post(f"/spot/{ids['Figma']}/keep")
+    assert "Figma" not in b.get("/home").text and "Canva" in b.text
+    b.post(f"/spot/{ids['Canva']}/cancel")
+    sub = app.store.one("SELECT * FROM subscriptions")
+    assert sub["company"] == "Canva" and sub["cents"] == 0 and sub["next_bill"] == "2027-01-03"
+    assert b.get("/home").text.count(">Canva<") == 1                             # not on the page twice
+    app.store.run("UPDATE subscriptions SET status='cancelled', confirmed_at=?, confirmed_by='company'", app.store.now())
+    assert "Free trial" not in b.get("/home").text and "Canva" in b.text and "$0.00" not in b.get(f"/sub/{sub['id']}").text
+    sent = len(house.telegram.sent)
+    clock.forward(days=6)
+    house.tick()
+    assert not any("Cancel before then" in m["text"] for m in house.telegram.sent[sent:])
+    google.arrive("Canva <a@canva.com>", "Receipt", "Canva charged you $12.99 monthly", 0)
+    app.bot.scanner.start(background=False)
+    assert app.store.one("SELECT cents FROM subscriptions")["cents"] == 1299 and "Charged you again after cancelling" in b.get("/home").text
+    assert b.post("/spot/999/keep").code == 404
+
+
+def test_other_people_cannot_touch_my_trials(house, google):
+    notice(google, "Your trial", "Your Canva trial ends in 7 days.", 0, in_days=7)
+    scanned(house)
+    google.who, google.box = "ben@gmail.com", []
+    other = with_google(house)
+    assert other.get("/home").post("/spot/1/keep").code == 404
+    assert not me(house).store.one("SELECT done FROM spotted")["done"]
+
+
+def test_trials_in_the_chat(house, google):
+    b = sign_in(house, ADA)
+    notice(google, "Your trial", "Your Canva trial ends in 7 days.", 0, in_days=7)
+    with_google(house, b)
+    app = house.app(ADA)
+    finish_scan(house, app)
+    said = next(m for m in house.telegram.sent if "Free trial ends 3 Jan" in m["text"])
+    assert not any("nothing new" in m["text"] for m in house.telegram.sent)
+    house.type(ADA, "/subs")
+    assert "Free trial ends 3 Jan" in house.telegram.sent[-1]["text"]
+    house.tap(ADA, said["buttons"][0][1]["callback_data"] if isinstance(said["buttons"][0], list) else said["buttons"][1]["callback_data"])
+    assert "Keeping" in house.telegram.sent[-1]["text"] and app.store.one("SELECT done FROM spotted")["done"]
+
+
+def test_old_emails_are_read_again_when_a_scan_learns_more(house, google, clock):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 3)
+    b, app = scanned(house)
+    app.store.put("looks_for", 1)
+    opened = len(google.opened)
+    house.tick()
+    finish_scan(house, app)
+    assert len(google.opened) == opened + 1 and app.store.one("SELECT count(*) n FROM charges")["n"] == 1
+    house.tick()
+    assert not app.bot.scanner.busy and len(google.opened) == opened + 1
+
+
+def test_reading_dates_in_an_email():
+    from datetime import date
+    from tollbane.spots import end_day
+    sent, d = date(2026, 12, 20), date(2027, 1, 5)
+    for text in ("ends January 5", "ends Jan. 5th, 2027", "on 5 January 2027", "by 05/01/2027", "by 1/5/27", "on 2027-01-05"):
+        assert end_day(text, sent, d, -1) == d, text
+    for text in ("ends soon", "January 15", "Jan 5:30 pm", "15 January"):
+        assert end_day(text, sent, d, -1) is None, text
+    for text, n in (("ends in 7 days", 7), ("your 7-day free trial", 7), ("a two week trial", 14), ("one month free trial", 31), ("in 48 hours", 2), ("ends tomorrow", 1), ("ends today", 0)):
+        assert (end_day(text, sent, None, n) - sent).days == n, text
+    assert end_day("ends in 7 days", sent, None, 30) is None and end_day("ends in 7 days", sent, None, -1) is None and end_day("January 5", sent, date(2029, 1, 5), -1) is None
+
+
+def test_a_plan_name_does_not_make_another_company(house, google, clock):
+    notice(google, "Payment failed", "Your Spotify Premium payment failed.", 3, "Spotify <a@spotify.com>", kind="failed", company="Spotify Premium")
+    google.arrive("Spotify <a@spotify.com>", "Receipt", "Spotify charged you $11.99 monthly", 1)
+    notice(google, "Your trial", "Your Canva Pro trial has started.", 5, company="Canva Pro")
+    notice(google, "Your trial", "Your Canva trial ends in 7 days.", 0, in_days=7)
+    b, app = scanned(house)
+    text = b.get("/home").text
+    assert "A payment failed" not in text and text.count("Free trial") == 1 and "ends 3 Jan" in text
+    b.post(f"/spot/{app.store.one("SELECT id FROM spotted WHERE company_key='canva'")['id']}/cancel")
+    clock.forward(days=8)
+    google.arrive("Canva <a@canva.com>", "Receipt", "Canva charged you $12.99 monthly", 0)
+    app.bot.scanner.start(background=False)
+    rows = app.store.all("SELECT * FROM subscriptions WHERE company LIKE 'Canva%'")
+    assert len(rows) == 1 and rows[0]["cents"] == 1299

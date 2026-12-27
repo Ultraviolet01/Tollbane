@@ -4,16 +4,20 @@ import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 
-from . import leaks
+from . import leaks, spots
 from .ai import AIError
 from .db import iso
 from .reader import SYMBOLS, company_of, parse_amount, parse_date
 from .services import ServiceError
 
 WORDS = "receipt invoice payment paid subscription renew renewal renews renewed trial billing billed membership charged".split()
-LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription"}'
-DAYS, MOST, BATCH, LETTERS = 400, 400, 20, 2500
+LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription" '
+LOOK += 'subject:premium subject:expires subject:expiring subject:"your plan" subject:"price change" subject:"price increase" subject:"new price" '
+LOOK += '"your trial" "trial period" "trial ends" "trial will end" "trial has started" "payment failed" "payment was declined" "payment was unsuccessful"}'
+DAYS, MOST, BATCH, LETTERS = 400, 600, 20, 2500
+LOOKS_FOR = 2                                             # goes up when a scan learns to find more, so old emails are read once more
 MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
+WORTH = re.compile(r"\btrial\b|\bsubscription|\bmembership|\brenew|\bpremium\b|\byour plan\b|\bprice (?:change|increase)|\bnew price|\bpayment (?:failed|declined|was)", re.I)
 AGAIN = {"done": timedelta(days=7), "failed": timedelta(days=1), "stopped": timedelta(minutes=2)}
 AT_ONCE = threading.Semaphore(3)                          # scans running at the same time, for everybody together
 SAME = 4                                                  # days between a receipt and the same charge on a statement
@@ -40,7 +44,7 @@ class Scanner:
         last = self.state
         if not last or last["state"] == "running" or not self.store.get("weekly", True):
             return False                                  # the very first look starts when Gmail is connected
-        if last["at"] <= iso(self.store.clock() - AGAIN[last["state"]]):
+        if last["at"] <= iso(self.store.clock() - AGAIN[last["state"]]) or last["state"] == "done" and self.store.get("looks_for", 1) < LOOKS_FOR:
             return True
         # Something was cancelled: look right after the day it would have been charged.
         today = self.store.now()[:10]
@@ -86,6 +90,10 @@ class Scanner:
 
     def _scan(self):
         gmail = self.services.gmail
+        if self.store.get("looks_for", 1) < LOOKS_FOR:
+            self.store.run("DELETE FROM mail_seen")
+            self.store.put("looks_for", LOOKS_FOR)
+        self.spotted = set()
         ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST, patient=True)
         seen = {r["id"] for r in self.store.all("SELECT id FROM mail_seen")}
         ids = [i for i in ids if i not in seen]
@@ -103,7 +111,8 @@ class Scanner:
                 if got.slow or got.code in (0, 401, 403) and unread > 10:
                     raise got                             # Gmail is not answering, so stop asking
                 continue
-            if not MONEY.search(got["subject"] + " " + got["text"]):
+            words = got["subject"] + " " + got["text"][:LETTERS]
+            if not MONEY.search(words) and not WORTH.search(words):
                 self._remember([got])
                 continue
             batch.append(got)
@@ -116,8 +125,8 @@ class Scanner:
         found = leaks.scan(self.store)
         subs = len({f["sub_id"] for f in found})
         self._put(state="done", read=len(ids), found=subs, note=f"{unread} emails couldn't be opened." if unread else "")
-        self.store.log("Gmail scanned", "ok", f"{len(ids)} emails checked, {new} charges found. Only company, price and date are kept.")
-        self.tell(found, len(ids), self.alone)
+        self.store.log("Gmail scanned", "ok", f"{len(ids)} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept.")
+        self.tell(found, [s for s in spots.visible(self.store) if s["id"] in self.spotted], len(ids), self.alone)
 
     def _read(self, batch):
         said = self.services.ai.read_receipts([{"from": m["from"][:120], "subject": m["subject"][:200], "sent": _day(m).isoformat(), "text": m["text"][:LETTERS]} for m in batch])
@@ -134,20 +143,19 @@ class Scanner:
             self.store.run("INSERT OR IGNORE INTO mail_seen VALUES(?)", m["id"])
 
     def _keep(self, m, r):
-        """Saves one receipt if the email itself shows the company and the price."""
+        """Saves one receipt if the email itself shows the company and the price. Trials and plans are saved apart."""
         text = f"{m['from']}\n{m['subject']}\n{m['text'][:LETTERS]}"
         amount, currency = parse_amount(r["amount"]), r["currency"].upper()
-        if not amount or not amount[0] or not _shows_price(text, amount[0], currency):
-            return False
+        shown = bool(amount and amount[0] and _shows_price(text, amount[0], currency))
         company, key = company_of(r["company"][:60])
         if key == "unknown" or key not in re.sub(r"[^a-z0-9+]", "", text.lower()):
             return False
-        day, cents = _day(m), amount[0]
-        if r["kind"] == "upcoming":
-            self._warn(company, r, day)
+        day, cents = _day(m), amount[0] if shown else None
+        period = min(leaks.NAMES, key=lambda d: abs(d - r["every_days"])) if r["every_days"] > 0 else 0
+        if r["kind"] != "charge":
+            self._spot(r, company, day, f"{m['subject']}\n{m['text'][:LETTERS]}", cents, currency, period)
             return False
-        period = min(leaks.NAMES, key=lambda d: abs(d - r["every_days"])) if r["every_days"] else 0
-        if not period or r["kind"] != "charge":
+        if not shown or not period:
             return False                                  # a one-off purchase is nobody's business
         near = (key, currency, cents, (day - timedelta(days=SAME)).isoformat(), (day + timedelta(days=SAME)).isoformat())
         if self.store.one("SELECT 1 FROM charges WHERE company_key=? AND currency=? AND cents=? AND date BETWEEN ? AND ?", *near):
@@ -156,15 +164,15 @@ class Scanner:
         return self.store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES(?,?,?,?,?,?,?,'gmail',?)",
                               day.isoformat(), key, company, "Receipt in Gmail", cents, currency, print_, period).rowcount
 
-    def _warn(self, company, r, sent):
-        """A trial or renewal that is about to be charged."""
-        due, today = parse_date(r["date"]), self.store.clock().date()
-        if not due or not today < due <= sent + timedelta(days=400):
+    def _spot(self, r, company, sent, text, cents, currency, period):
+        """A trial, renewal, price rise, plan, failed payment, or the end of one."""
+        ends = spots.end_day(text, sent, parse_date(r["date"]), r["in_days"])
+        kind = "renewal" if r["kind"] == "upcoming" else r["kind"]
+        if kind == "renewal" and not ends:
+            kind = "plan"                                 # they have it, but nobody knows when it is charged
+        if not spots.says(kind, text):
             return
-        text = f"{company} will charge you {r['amount']} {r['currency'].upper()} on {due.isoformat()}. Cancel before then if you don't want it."
-        if not self.store.one("SELECT 1 FROM reminders WHERE text=?", text):
-            self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(NULL,'trial',?,?)", max(today, due - timedelta(days=2)).isoformat(), text)
-            self.store.log("trial guard set", "ok", f"{company} {due.isoformat()}")
+        self.spotted.add(spots.add(self.store, kind, company, sent, ends if kind in ("trial", "renewal", "price_up") else None, cents, currency, period))
 
 
 def _day(m):

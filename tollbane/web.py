@@ -9,14 +9,13 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import checker, evidence, leaks, lock, pages, reader
+from . import checker, evidence, leaks, lock, pages, reader, spots
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
 from .services import ServiceError
 
 STATIC = Path(__file__).parent / "static"
-SAMPLE = Path(__file__).parent.parent / "samples" / "statement.csv"
 FILES = {p.name: p.read_bytes() for p in STATIC.iterdir()}
 TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2", "jpg": "image/jpeg", "txt": "text/plain; charset=utf-8"}
 VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
@@ -175,13 +174,13 @@ class Room:
 
     ROUTES = [(m, re.compile(p + r"\Z"), n) for m, p, n in (
         ("GET", "/start", "begin"), ("GET", "/home", "home"), ("GET", "/add", "add"), ("GET", "/found", "found"), ("GET", "/account", "account"),
-        ("POST", "/account", "save_account"), ("POST", "/statement", "statement"), ("POST", "/sample", "sample"),
+        ("POST", "/account", "save_account"), ("POST", "/statement", "statement"),
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
-        ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("GET", "/export", "export"),
+        ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"),  ("POST", "/logout", "logout"))]
 
     # What still works before Gmail is connected.
@@ -217,6 +216,10 @@ class Room:
                 try:
                     if path.startswith("/sub/"):
                         args = [self.store.sub(args[0])]
+                        if not args[0]:
+                            return missing()
+                    if path.startswith("/spot/"):
+                        args = [self.store.one("SELECT * FROM spotted WHERE id=?", args[0])]
                         if not args[0]:
                             return missing()
                     return getattr(self, name)(*args)
@@ -307,10 +310,6 @@ class Room:
             return data({"error": "I couldn’t read that file. A CSV export from your bank works best."}, 400)
         return data({"go": "/found"})
 
-    def sample(self):
-        self._read("statement.csv", SAMPLE.read_bytes())
-        return go("/found")
-
     def found(self):
         info, scan = self.store.get("web_statement"), self.bot.scanner.state
         if scan.get("state") == "done" and scan["done_at"] >= (info or {}).get("at", ""):
@@ -319,7 +318,7 @@ class Room:
             return go("/add")
         decide = self._decide()
         others = self.store.one("SELECT count(*) n FROM subscriptions")["n"] - len(decide)
-        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others))
+        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others, self._spotted()))
 
     def account(self, notice="", code=200):
         return self.inside("", "Your details", pages.back("Settings", "/settings") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
@@ -360,6 +359,22 @@ class Room:
             return f"Last charge {pages.day(sub['last_charge'])}"
         return "Next charge " + {0: "today", 1: "tomorrow"}.get((due - today).days, pages.day(sub["next_bill"]))
 
+    def _spotted(self):
+        """Trials, plans and notices, each with a sentence and how soon it is."""
+        today, out = self.store.clock().date(), []
+        for s in spots.visible(self.store):
+            left = (date.fromisoformat(s["ends"]) - today).days if s["ends"] else None
+            soon = "" if left is None else "Ended" if left < 0 else {0: "Today", 1: "Tomorrow"}.get(left, f"In {left} days")
+            out.append((s, self.bot.spot_line(s), soon, left is not None and left <= 7))
+        return out
+
+    def spot_cancel(self, row):
+        return self.cancel(spots.subscription(self.store, row, self.cfg.currency))
+
+    def spot_keep(self, row):
+        spots.dismiss(self.store, row)
+        return go("/home")
+
     def _late(self, sub):
         """A charge that came after the company confirmed."""
         if sub["status"] != "cancelled" or not self.store.one("SELECT 1 FROM leaks WHERE sub_id=? AND kind='after_cancel'", sub["id"]):
@@ -376,14 +391,15 @@ class Room:
             return "They never clearly confirmed it", "no", "Not proof"
         if status == "waiting":
             return ("Waiting for you to cancel it" if sub["route"] == "self" else "Waiting for their reply"), "idle", "Waiting"
-        return f"{leaks.money(sub['cents'], sub['currency'])} a {leaks.NAMES[sub['period_days']]}", "idle", "Keeping" if status == "keep" else "Looks normal"
+        return leaks.price(sub), "idle", "Keeping" if status == "keep" else "Looks normal"
 
     def home(self, notice="", code=200):
-        decide = self._decide()
+        decide, spotted = self._decide(), self._spotted()
+        seen = {s["company_key"] for s, *_ in spotted}     # shown there, so not twice
         ids, order = {s["id"] for s, _ in decide}, ["not_proven", "waiting", "cancelled", "keep", "unsure", "active"]
-        rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids], key=lambda s: order.index(s["status"]))
+        rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids and not (s["status"] == "active" and leaks.brand(s["company_key"]) in seen)], key=lambda s: order.index(s["status"]))
         same = [s for s in rest if s["status"] == "cancelled" and s["currency"] == self.cfg.currency and not self._late(s)]
-        info = {"any": bool(decide or rest), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
+        info = {"any": bool(decide or rest or spotted), "spotted": spotted, "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
                 "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
                 "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
         info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
@@ -640,7 +656,7 @@ class Room:
         return go("/setup")
 
     def export(self):
-        tables = "charges statements subscriptions leaks companies approvals jobs proof reminders activity".split()
+        tables = "charges statements subscriptions leaks companies approvals jobs proof reminders spotted activity".split()
         out = {t: [dict(r) for r in self.store.all(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
         out["account"] = {**dict(self.person), "details": self.store.get("profile")}
         return Reply(json.dumps(out, indent=2, ensure_ascii=False), 200, "application/json", Content_Disposition='attachment; filename="tollbane-data.json"')

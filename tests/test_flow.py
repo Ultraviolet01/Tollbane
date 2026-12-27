@@ -265,9 +265,9 @@ def test_not_checked_is_not_all_clear(ready):
 def test_trial_guard_warns_before(me):
     me.type("/trial Movie Box 2027-01-15 15.99")
     me.later(days=10)
-    assert "starts charging for" not in me.said()
+    assert "Movie Box trial ends" not in me.said()
     me.later(days=8)
-    assert "Movie Box trial starts charging for 15.99" in me.said()
+    assert "Movie Box trial ends on 2027-01-15. Then it charges $15.99." in me.said()
     me.type("/trial Movie Box 2027-02-31")
     assert "Tell me the name" in me.last()
 

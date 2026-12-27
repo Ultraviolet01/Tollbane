@@ -6,7 +6,7 @@ import zipfile
 from datetime import date, timedelta
 from html import escape
 
-from .leaks import GRACE, money
+from .leaks import GRACE, money, price
 
 STYLE = ("body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#1d1d1f}"
          "h1{font-size:28px}table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:8px;"
@@ -53,7 +53,7 @@ def build(store, cfg, sub_id, letter=None):
         f"<!doctype html><html lang='en'><meta charset='utf-8'><title>Tollbane receipt</title><style>{STYLE}</style>"
         f"<h1>{escape(sub['company'])}: {escape(outcome(store, sub))}</h1>"
         + ("<p class='p'><b>Practice run.</b> No real company was contacted and nothing was really cancelled.</p>" if practice else "")
-        + f"<table><tr><td>Price</td><td>{escape(money(sub['cents'], sub['currency']))}</td></tr>"
+        + f"<table><tr><td>Price</td><td>{escape(price(sub))}</td></tr>"
           f"<tr><td>Asked to cancel</td><td>{escape(sub['requested_at'] or 'not yet')}</td></tr>"
           f"<tr><td>Confirmed</td><td>{escape(sub['confirmed_at'] or 'not confirmed')}</td></tr>"
           f"<tr><td>Reference</td><td>{escape(ref)}</td></tr>"
