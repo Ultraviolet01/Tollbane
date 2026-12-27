@@ -1,0 +1,248 @@
+"""Everything outside Tollbane. On a Sprite these URLs are connector addresses, so no key is held here."""
+import json
+import mimetypes
+import secrets
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlencode
+
+
+class ServiceError(Exception):
+    """sent_maybe is True when the request may have gone through, so it must not be repeated blindly."""
+
+    def __init__(self, message, sent_maybe=False, code=0):
+        super().__init__(message)
+        self.sent_maybe, self.code = sent_maybe, code
+
+
+def call(service, method, url, body=None, headers=None, data=None, timeout=30, raw=False):
+    headers = dict(headers or {})
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = r.read()
+    except urllib.error.HTTPError as e:
+        # Never put the URL in the message: a direct Telegram URL contains its token.
+        raise ServiceError(f"{service} answered with error {e.code}", sent_maybe=e.code >= 500, code=e.code) from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        refused = isinstance(getattr(e, "reason", None), ConnectionRefusedError)
+        raise ServiceError(f"{service} did not answer", sent_maybe=not refused) from None
+    if raw:
+        return out
+    try:
+        return json.loads(out or b"{}")
+    except ValueError:
+        raise ServiceError(f"{service} sent an answer I can't read", sent_maybe=True) from None
+
+
+def multipart(fields, name, filename, content):
+    boundary = secrets.token_hex(16)
+    kind = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+             for k, v in fields.items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+                 f"Content-Type: {kind}\r\n\r\n".encode() + content + f"\r\n--{boundary}--\r\n".encode())
+    return b"".join(parts), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
+class Telegram:
+    def __init__(self, url, file_url=""):
+        self.url = url.rstrip("/")
+        self.file_url = (file_url or self.url.replace("/bot", "/file/bot", 1)).rstrip("/")
+
+    def api(self, method, timeout=30, **params):
+        for wait in (2, 5, 0):                            # Telegram asks us to slow down after many messages
+            try:
+                out = call("Telegram", "POST", f"{self.url}/{method}", params, timeout=timeout)
+                break
+            except ServiceError as err:
+                if err.code != 429 or not wait:
+                    raise
+                time.sleep(wait)
+        if not out.get("ok"):
+            raise ServiceError("Telegram refused the request")
+        return out["result"]
+
+    def send(self, chat, text, buttons=None):
+        extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
+        return self.api("sendMessage", chat_id=chat, text=text, parse_mode="HTML",
+                        link_preview_options={"is_disabled": True}, **extra)["message_id"]
+
+    def edit(self, chat, message_id, text, buttons=None):
+        self.api("editMessageText", chat_id=chat, message_id=message_id, text=text, parse_mode="HTML",
+                 reply_markup={"inline_keyboard": buttons or []})
+
+    def answer(self, callback_id, text=""):
+        self.api("answerCallbackQuery", callback_query_id=callback_id, text=text[:200])
+
+    def delete(self, chat, message_id):
+        self.api("deleteMessage", chat_id=chat, message_id=message_id)
+
+    def document(self, chat, filename, content, caption=""):
+        data, headers = multipart({"chat_id": chat, "caption": caption, "parse_mode": "HTML"},
+                                  "document", filename, content)
+        call("Telegram", "POST", f"{self.url}/sendDocument", data=data, headers=headers, timeout=60)
+
+    def download(self, file_id):
+        path = self.api("getFile", file_id=file_id)["file_path"]
+        return call("Telegram", "GET", f"{self.file_url}/{quote(path)}", raw=True, timeout=60)
+
+
+class AgentMail:
+    def __init__(self, url, inbox):
+        self.base = f"{url.rstrip('/')}/v0/inboxes/{quote(inbox, safe='')}"
+        self.inbox = inbox
+
+    def send(self, to, subject, text):
+        out = call("AgentMail", "POST", f"{self.base}/messages/send", {"to": [to], "subject": subject, "text": text})
+        return out.get("message_id", ""), out.get("thread_id", "")
+
+    def inbound(self):
+        """Newest messages that other people sent to us."""
+        listed = call("AgentMail", "GET", f"{self.base}/messages?{urlencode({'limit': 50})}").get("messages", [])
+        return [{"id": m["message_id"], "thread": m.get("thread_id", ""), "from": _address(m.get("from", "")),
+                 "subject": m.get("subject") or ""} for m in listed if self.inbox.lower() not in str(m.get("from", "")).lower()]
+
+    def text(self, message_id):
+        m = call("AgentMail", "GET", f"{self.base}/messages/{quote(message_id, safe='')}")
+        return m.get("text") or m.get("extracted_text") or ""
+
+
+def _address(sender):
+    return sender[0] if isinstance(sender, list) and sender else str(sender)
+
+
+class PracticeMail:
+    """A made-up company. Its first reply is vague on purpose; only a follow-up gets a real confirmation."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def send(self, to, subject, text):
+        thread = "practice-" + secrets.token_hex(4)
+        if "written confirmation" in subject.lower():
+            reply = ("Hello,\n\nYour membership has been cancelled and you will not be charged again.\n"
+                     "Reference number: FG-48213.\n\nMember Support (practice company)")
+        else:
+            reply = "Hi there! Thanks for reaching out. You're all set!\n\nMember Support (practice company)"
+        self.store.run("INSERT INTO practice_mail(thread_id,sender,subject,text,at) VALUES(?,?,?,?,?)",
+                       thread, to, "Re: " + subject, reply, self.store.now())
+        return "sent-" + thread, thread
+
+    def inbound(self):
+        return [{"id": f"practice-{m['id']}", "thread": m["thread_id"], "from": m["sender"], "subject": m["subject"]}
+                for m in self.store.all("SELECT * FROM practice_mail ORDER BY id DESC LIMIT 50")]
+
+    def text(self, message_id):
+        return self.store.one("SELECT text FROM practice_mail WHERE id=?", int(message_id.rsplit("-", 1)[1]))["text"]
+
+
+CALL_RULES = """You are an automated AI assistant phoning {company} for a customer, {name}.
+Your only job is to cancel their subscription.
+- Start by saying you are an AI assistant calling for {name}, and that this call is recorded.
+  If they object to the recording or to speaking with an AI, thank them and end the call.
+- Ask them to cancel the subscription. Account email: {email}.{account}
+- You cannot accept anything else. If they offer a pause, discount, free months, a different plan, or mention any fee,
+  say: "I can't accept that. I'll check with the customer." Then ask once more for the cancellation, and if they
+  still won't cancel, end the call.
+- If they ask for a password, security code, card number, date of birth or the account holder in person, say you
+  don't have it and will ask the customer, then end the call. Never guess an answer.
+- When they agree, ask them to say clearly that it is cancelled, and to give a reference number. Repeat the number back.
+- Do not say it is cancelled yourself unless they said it first."""
+
+
+class Vapi:
+    NOBODY = ("no-answer", "did-not-answer", "busy", "voicemail", "failed-to-connect")
+
+    def __init__(self, url, phone_id, seconds):
+        self.url, self.phone_id, self.seconds = url.rstrip("/"), phone_id, seconds
+
+    def start(self, number, payload):
+        account = f" Account number: {payload['account']}." if payload.get("account") else ""
+        prompt = CALL_RULES.format(company=payload["company"], name=payload["name"], email=payload["email"], account=account)
+        out = call("Vapi", "POST", f"{self.url}/call", {
+            "phoneNumberId": self.phone_id, "customer": {"number": number},
+            "assistant": {
+                "firstMessage": f"Hello, I'm an AI assistant calling for {payload['name']}. This call is recorded. "
+                                "I'd like to cancel their subscription, please.",
+                "model": {"provider": "anthropic", "model": "claude-opus-5-6",
+                          "messages": [{"role": "system", "content": prompt}], "tools": [{"type": "dtmf"}, {"type": "endCall"}]},
+                "maxDurationSeconds": self.seconds, "artifactPlan": {"recordingEnabled": True}}})
+        return out["id"]
+
+    def status(self, call_id):
+        c = call("Vapi", "GET", f"{self.url}/call/{quote(call_id, safe='')}")
+        artifact, reason = c.get("artifact") or {}, c.get("endedReason") or ""
+        return {"ended": c.get("status") == "ended", "reason": reason,
+                "reached": not any(w in reason for w in self.NOBODY),
+                "transcript": artifact.get("transcript") or "", "recording": artifact.get("recordingUrl") or "",
+                "control": (c.get("monitor") or {}).get("controlUrl") or ""}
+
+    def stop(self, call_id):
+        control = self.status(call_id)["control"]
+        if not control:
+            raise ServiceError("Vapi gave no way to end this call")
+        call("Vapi", "POST", control, {"type": "end-call"}, raw=True)
+
+
+class PracticeCall:
+    WORDS = ("AI: Hello, I'm an AI assistant calling for a member. This call is recorded. I'd like to cancel, please.\n"
+             "User: Sure, one moment.\nUser: Okay, that membership has been cancelled. You're all set!\n"
+             "AI: Could you give me a reference number?\nUser: We don't do those by phone. Bye now!")
+
+    def start(self, number, payload):
+        return "practice-" + secrets.token_hex(4)
+
+    def status(self, call_id):
+        return {"ended": True, "reason": "customer-ended-call", "reached": True, "transcript": self.WORDS,
+                "recording": "practice", "control": ""}
+
+    def stop(self, call_id):
+        pass
+
+
+class Deepgram:
+    def __init__(self, url):
+        self.url = url.rstrip("/")
+
+    def transcribe(self, recording_url):
+        out = call("Deepgram", "POST", f"{self.url}/v1/listen?model=nova-3&smart_format=true",
+                   {"url": recording_url}, timeout=120)
+        try:
+            return out["results"]["channels"][0]["alternatives"][0]["transcript"]
+        except (KeyError, IndexError):
+            raise ServiceError("Deepgram returned no transcript") from None
+
+
+class PracticeTranscriber:
+    def transcribe(self, recording_url):
+        return " ".join(ln.split(": ", 1)[1] for ln in PracticeCall.WORDS.splitlines())
+
+
+class Box:
+    def __init__(self, url, folder):
+        self.url, self.folder = url.rstrip("/"), folder
+
+    def upload(self, filename, content):
+        data, headers = multipart({"attributes": json.dumps({"name": filename, "parent": {"id": self.folder}})},
+                                  "file", filename, content)
+        out = call("Box", "POST", f"{self.url}/files/content", data=data, headers=headers, timeout=60)
+        return out["entries"][0]["id"]
+
+
+class Services:
+    """Picks real or practice versions once, in one place."""
+
+    def __init__(self, cfg, store, ai=None):
+        self.ai = ai
+        self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
+        if cfg.practice:
+            self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()
+        else:
+            self.mail = AgentMail(cfg.agentmail_url, cfg.agentmail_inbox) if cfg.agentmail_url and cfg.agentmail_inbox else None
+            self.phone = Vapi(cfg.vapi_url, cfg.vapi_phone_id, cfg.max_call_seconds) if cfg.vapi_url and cfg.vapi_phone_id else None
+            self.ears = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None

@@ -1,0 +1,470 @@
+"""The Telegram side: alerts, choices, approvals, Stop and receipts. Only the owner is ever answered."""
+import hashlib
+import re
+import shutil
+from datetime import date, timedelta
+from html import escape as e
+
+from . import checker, evidence, leaks, lock, reader
+from .ai import AIError
+from .leaks import money
+from .services import ServiceError
+
+ICONS = {"after_cancel": "🚨", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
+HELP = ("<b>What I can do</b>\n"
+        "📄 Send me a bank statement (CSV or PDF) and I'll look for leaks.\n\n"
+        "/subs  your subscriptions\n/status  the scoreboard\n/history  everything I've done\n"
+        "/trial <i>name date price</i>  warn me before a trial bills\n/account  the name and email companies know you by\n"
+        "/proof <i>number</i>  get the evidence for one subscription\n/delete  erase everything\n\n"
+        "I never cancel, send or call without your yes.")
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def b(text, data):
+    return {"text": text, "callback_data": data}
+
+
+class Bot:
+    def __init__(self, store, cfg, telegram, services):
+        self.store, self.cfg, self.tg, self.services = store, cfg, telegram, services
+        self.worker = None                                # set by app.py
+
+    # sending ------------------------------------------------------------------
+
+    def say(self, text, buttons=None):
+        while len(text) > 4000 and "\n" in text[:4000]:   # Telegram's limit is 4096
+            cut = text.rfind("\n", 0, 4000)
+            self.say(text[:cut])
+            text = text[cut + 1:]
+        try:
+            return self.tg.send(self.cfg.owner_id, text, buttons)
+        except ServiceError as err:                       # Telegram being down must not stop the work
+            self.store.log("telegram message failed", "error", str(err))
+
+    def _edit(self, message_id, text, buttons=None):
+        try:
+            self.tg.edit(self.cfg.owner_id, message_id, text, buttons)
+        except ServiceError:
+            self.say(text, buttons)
+
+    @property
+    def tag(self):
+        return "🧪 <i>Practice mode: nothing real is contacted or cancelled.</i>\n" if self.cfg.practice else ""
+
+    # receiving ----------------------------------------------------------------
+
+    def handle(self, update):
+        if not self.store.run("INSERT OR IGNORE INTO updates VALUES(?)", update["update_id"]).rowcount:
+            return                                        # Telegram resent something we already handled
+        query = update.get("callback_query")
+        message = query.get("message") if query else update.get("message")
+        sender = (query or message or {}).get("from", {}).get("id")
+        if not message or not sender:
+            return
+        chat = message["chat"]
+        if sender != self.cfg.owner_id or chat.get("type") != "private":
+            self.store.log("stranger ignored", "blocked", f"user {sender}")
+            if chat.get("type") == "private" and not query and not self.cfg.owner_id:
+                self.tg.send(chat["id"], f"Your Telegram ID is <code>{sender}</code>. Set TOLLBANE_OWNER_ID to it and restart me.")
+            return
+        try:
+            if query:
+                self._button(query, message)
+            elif "document" in message:
+                self._statement(message)
+            elif "photo" in message:
+                self._photo(message)
+            elif "text" in message:
+                self._text(message["text"].strip())
+        except lock.Locked as err:
+            self.say(f"🔒 {e(str(err))}")
+        except reader.StatementError as err:
+            self.store.log("statement not read", "error", str(err))
+            self.say(f"😕 {e(str(err))}")
+        except ServiceError as err:
+            self.store.log("service problem", "error", str(err))
+            self.say(f"⚠️ {e(str(err))}. Please try again.")
+        except AIError:
+            self.store.log("AI could not read the statement", "error")
+            self.say("⚠️ I couldn't read that PDF with AI. A CSV export from your bank works best.")
+
+    # statements ---------------------------------------------------------------
+
+    def _statement(self, message):
+        doc = message["document"]
+        if doc.get("file_size", 0) > 15_000_000:
+            raise reader.StatementError("That file is over 15 MB. Please send one statement at a time.")
+        self.say("🔎 Reading your statement…")
+        data = self.tg.download(doc["file_id"])
+        st = reader.read_statement(doc.get("file_name", ""), data, self.cfg.currency, self.cfg.date_order, self.services.ai)
+        reader.save(self.store, st)
+        found = leaks.scan(self.store)
+        try:
+            self.tg.delete(self.cfg.owner_id, message["message_id"])
+            self.store.log("statement removed from chat")
+            gone = "I didn't keep the file, and I removed it from this chat."
+        except ServiceError:
+            gone = "I didn't keep the file. Please delete it from this chat too."
+        self.store.run("UPDATE reminders SET done=1 WHERE kind='statement' AND due<=?", st.end)
+        notes = "".join(f"\n⚠️ {e(n)}" for n in st.notes)
+        if st.skipped:
+            notes += f"\n⚠️ I couldn't read {st.skipped} line(s), so I may have missed something there."
+        self.say(f"✅ Read {len(st.rows)} payments, {st.start} to {st.end}.{notes}\n{gone}")
+        self._report(found)
+        for sub in self.store.all("SELECT * FROM subscriptions WHERE status='cancelled'"):
+            if not any(f["sub_id"] == sub["id"] for f in found):
+                self.say(f"👀 <b>{e(sub['company'])}</b>: {e(leaks.watch_state(self.store, sub))}.")
+
+    def _report(self, found):
+        if not found:
+            return self.say("I found nothing new to worry about.")
+        groups = {}
+        for f in found:
+            groups.setdefault(f["sub_id"], []).append(f)
+        yearly = sum(s["cents"] * 365 // s["period_days"] for s in map(self.store.sub, groups) if s["status"] != "cancelled"
+                     and s["currency"] == self.cfg.currency)
+        if yearly:
+            self.say(f"💸 <b>{len(groups)} to look at</b>, worth about {money(yearly, self.cfg.currency)} a year.")
+        order = list(ICONS)
+        for sub_id, items in groups.items():
+            sub = self.store.sub(sub_id)
+            items.sort(key=lambda f: order.index(f["kind"]))
+            text = f"<b>{e(sub['company'])}</b>\n" + "\n".join(f"{ICONS[f['kind']]} It {e(f['text'])}" for f in items)
+            if items[0]["kind"] == "after_cancel":
+                self.say(text, [[b("📁 Prepare a dispute", f"dispute:{sub_id}")], [b("It's fine", f"keep:{sub_id}")]])
+            else:
+                self.say(text, [[b("✂️ Cancel it", f"cancel:{sub_id}"), b("👍 Keep", f"keep:{sub_id}")], [b("🤔 Not sure", f"unsure:{sub_id}")]])
+
+    # buttons ------------------------------------------------------------------
+
+    def _button(self, query, message):
+        kind, _, rest = query.get("data", "").partition(":")
+        try:
+            self.tg.answer(query["id"])
+        except ServiceError:
+            pass                                          # only clears the spinner
+        args = rest.split(":")
+        if not args[0].isdigit():
+            return
+        number, mid = int(args[0]), message["message_id"]
+        if kind in ("ok", "no") and len(args) == 2:
+            return self._decide(kind, number, args[1], mid)
+        if kind == "stop":
+            return self._edit(mid, f"🛑 {e(self.worker.stop(number))}")
+        if kind == "erase":
+            return self._erase(args)
+        sub = self.store.sub(number)
+        action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
+                  "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
+                  "paste": self._paste}.get(kind)
+        if sub and action:
+            action(sub, *args[1:])
+
+    def _keep(self, sub):
+        if sub["status"] in ("active", "unsure"):
+            self.store.run("UPDATE subscriptions SET status='keep' WHERE id=?", sub["id"])
+        self.store.log("choice", "keep", sub["company"], sub["id"])
+        self.say(f"👍 Keeping <b>{e(sub['company'])}</b>. I'll still tell you if the price goes up.")
+
+    def _unsure(self, sub):
+        due = (self.store.clock().date() + timedelta(days=7)).isoformat()
+        self.store.run("UPDATE subscriptions SET status='unsure' WHERE id=? AND status='active'", sub["id"])
+        self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(?,?,?,?)", sub["id"], "decide", due,
+                       f"Did you use {sub['company']} this week?")
+        self.store.log("choice", "not sure", sub["company"], sub["id"])
+        self.say(f"No problem. I'll ask about <b>{e(sub['company'])}</b> again on {due}.")
+
+    def _cancel(self, sub):
+        if sub["status"] == "cancelled":
+            return self.say("That one is already cancelled.")
+        self.store.log("choice", "cancel", sub["company"], sub["id"])
+        if not self.store.get("profile"):
+            return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
+        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        rows = [[b("✉️ Email", f"route:{sub['id']}:email"), b("📞 Phone", f"route:{sub['id']}:phone")],
+                [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]]
+        have = ", ".join(k for k in ("email", "phone") if known and known[k])
+        self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?"
+                 + (f"\nI already have: {have}." if have else "\nTheir help page usually says. I won't guess an address."), rows)
+
+    def _route(self, sub, route):
+        if route not in ("email", "phone"):
+            return
+        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        if known and known[route]:
+            return self._propose(sub, "cancel", route, known[route])
+        if self.cfg.practice:
+            return self._propose(sub, "cancel", route, self._remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100"))
+        self._ask(f"contact_{route}", sub["id"], f"Send me the {'email address' if route == 'email' else 'phone number, starting with + and the country code'} "
+                  f"from {e(sub['company'])}'s official site.")
+
+    def _remember(self, sub, route, value):
+        self.store.run(f"INSERT INTO companies(company_key,{route},added_by) VALUES(?,?,'owner') "
+                       f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}", sub["company_key"], value)
+        self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
+        return value
+
+    def _propose(self, sub, action, route, to):
+        who = self.store.get("profile")
+        payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": who["email"],
+                   "cents": sub["cents"], "currency": sub["currency"]}
+        if route == "email":
+            follow = action == "followup"
+            payload["subject"] = (f"Written confirmation needed: {sub['company']} cancellation [TB-{sub['id']}]" if follow
+                                  else f"Please cancel my {sub['company']} subscription [TB-{sub['id']}]")
+            payload["body"] = (
+                f"Hello,\n\n" + (f"I asked you to cancel my {sub['company']} subscription. The answer didn't clearly confirm it.\n\n" if follow
+                                 else f"Please cancel my {sub['company']} subscription and stop all future charges.\n\n")
+                + f"Name: {who['name']}\nAccount email: {who['email']}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
+                "2. A reference number\n3. The date it ends\n\nI don't want a pause, a discount or a different plan. If there is a fee, "
+                "please tell me before doing anything.\n\nThis was sent by an automated assistant with my approval.\n\n" + who["name"])
+        a = lock.propose(self.store, self.cfg, sub["id"], action, payload)
+        price = money(sub["cents"], sub["currency"])
+        if route == "email":
+            card = f"<b>To:</b> {e(to)}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>"
+        else:
+            card = (f"<b>Call:</b> {e(to)}\nI'll say I'm an AI and that the call is recorded, give your name and account email, and ask to cancel. "
+                    f"I'll hang up after {self.cfg.max_call_seconds // 60} minutes. If nobody answers I'll try up to {self.cfg.max_call_attempts} times.")
+        rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
+        if route == "email":
+            rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
+        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{'Follow up with' if action == 'followup' else 'Cancel'} <b>{e(sub['company'])}</b> ({price}) by {route}.\n\n{card}\n\n"
+                 "One yes covers only this. I can't accept fees, pauses or offers.", rows)
+
+    def _decide(self, kind, approval_id, nonce, mid):
+        if kind == "no":
+            a = lock.decline(self.store, approval_id, nonce)
+            return self._edit(mid, "✖️ Okay, I won't do it. Nothing was sent." if a else "This request is already closed.")
+        job_id = lock.approve(self.store, self.cfg, approval_id, nonce, self.cfg.owner_id)
+        job = self.store.job(job_id)
+        self.store.run("UPDATE jobs SET message_id=? WHERE id=?", mid, job_id)
+        if job["route"] == "pack":
+            return self._edit(mid, "✅ Approved. Preparing the dispute pack…")
+        what = "Sending the email" if job["route"] == "email" else "Calling"
+        self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
+
+    def _follow(self, sub):
+        known = self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
+        if known and known["email"]:
+            return self._propose(sub, "followup", "email", known["email"])
+        if self.cfg.practice:
+            return self._propose(sub, "followup", "email", self._remember(sub, "email", "support@practice-company.example"))
+        self._ask("follow_email", sub["id"], f"Send me {e(sub['company'])}'s support email address, from its official site.")
+
+    def _dispute(self, sub):
+        if not sub["confirmed_at"]:
+            return self.say("I need proof of the cancellation before I can prepare a dispute.")
+        a = lock.propose(self.store, self.cfg, sub["id"], "dispute", {"route": "pack", "company": sub["company"]})
+        self.say(f"🔒 <b>Your yes is needed</b>\nPrepare a dispute pack for <b>{e(sub['company'])}</b>: a letter plus all the evidence.\n"
+                 "I won't send it. You give it to your bank.",
+                 [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]])
+
+    # doing it yourself --------------------------------------------------------
+
+    def _by_hand(self, sub):
+        self.store.run("UPDATE approvals SET status='replaced' WHERE sub_id=? AND status='pending'", sub["id"])
+        self.store.run("UPDATE subscriptions SET status='waiting', route='self', requested_at=coalesce(requested_at,?) WHERE id=?",
+                       self.store.now(), sub["id"])
+        self.store.log("owner cancels by hand", "waiting", sub["company"], sub["id"])
+        self._ask("proof", sub["id"], f"Cancel <b>{e(sub['company'])}</b> on its website, in its app, or in your App Store or Google Play subscriptions.\n\n"
+                  "Then send me a <b>screenshot</b> of the confirmation page, or <b>paste</b> the confirmation email here.")
+
+    def _paste(self, sub):
+        self._ask("proof", sub["id"], f"Paste what <b>{e(sub['company'])}</b> sent you, or send a screenshot.")
+
+    def _photo(self, message):
+        pending = self.store.get("pending") or {}
+        if pending.get("kind") != "proof":
+            return self.say("I'm not waiting for a picture. For statements, please send the file itself (CSV or PDF).")
+        data = self.tg.download(message["photo"][-1]["file_id"])
+        digest = hashlib.sha256(data).hexdigest()
+        folder = self.cfg.data_dir / "proof"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"proof/{digest[:16]}.jpg"
+        (self.cfg.data_dir / name).write_bytes(data)
+        self.worker.save_proof(pending["sub"], None, "self", "screenshot", "Sent by you", "",
+                               checker.Verdict("supporting", "A screenshot from the owner. I can't check a picture myself."), file=name, digest=digest)
+        self.store.put("pending", {})
+        self.say("🖼 Saved. Does it clearly say the subscription <b>is cancelled</b>?",
+                 [[b("Yes, it's cancelled", f"photo:{pending['sub']}:yes")], [b("Not clearly", f"photo:{pending['sub']}:no")]])
+
+    def _photo_answer(self, sub, answer):
+        ok = answer == "yes"
+        self.worker.settle(sub["id"], checker.Verdict(checker.CANCELLED, "You confirmed it from the screenshot.") if ok
+                           else checker.Verdict(checker.NOT_PROVEN, "The screenshot doesn't clearly say it's cancelled."), "user")
+
+    # typing -------------------------------------------------------------------
+
+    def _ask(self, kind, sub_id, text):
+        self.store.put("pending", {"kind": kind, "sub": sub_id})
+        self.say(text)
+
+    def _text(self, text):
+        if text.startswith("/"):
+            self.store.put("pending", {})
+            command, _, rest = text[1:].partition(" ")
+            action = {"start": self._start, "help": lambda r: self.say(HELP), "subs": self._subs, "status": self._status, "history": self._history,
+                      "trial": self._trial, "account": self._account, "proof": self._proof, "delete": self._delete}.get(command.split("@")[0].lower())
+            return action(rest.strip()) if action else self.say(HELP)
+        pending = self.store.get("pending") or {}
+        kind, sub = pending.get("kind"), self.store.sub(pending.get("sub") or 0)
+        if kind == "profile":
+            return self._profile(text, sub)
+        if kind == "proof" and sub:
+            self.store.put("pending", {})
+            verdict = checker.judge_text(text)
+            self.worker.save_proof(sub["id"], None, "self", "pasted-text", "Pasted by you", text, verdict)
+            return self.worker.settle(sub["id"], verdict, "user")
+        if kind in ("contact_email", "follow_email") and sub:
+            m = EMAIL.fullmatch(text)
+            if not m:
+                return self.say("That doesn't look like one email address. Try again, or /help.")
+            self.store.put("pending", {})
+            return self._propose(sub, "followup" if kind == "follow_email" else "cancel", "email", self._remember(sub, "email", text.lower()))
+        if kind == "contact_phone" and sub:
+            number = re.sub(r"[\s().-]", "", text)
+            if not re.fullmatch(r"\+[1-9]\d{7,14}", number):
+                return self.say("Please include + and the country code, like +15555550100.")
+            self.store.put("pending", {})
+            return self._propose(sub, "cancel", "phone", self._remember(sub, "phone", number))
+        self.say(HELP)
+
+    def _profile(self, text, sub):
+        m = EMAIL.search(text)
+        name = re.sub(r"\s+", " ", EMAIL.sub("", text)).strip(" ,;<>") if m else ""
+        if not m or not name or len(name) > 80:
+            return self.say("I need both, like this: <code>Ada Obi, ada@example.com</code>")
+        self.store.put("profile", {"name": name, "email": m[0]})
+        self.store.put("pending", {})
+        self.store.log("account details saved")
+        self.say(f"Saved: {e(name)}, {e(m[0])}.")
+        if sub:
+            self._cancel(sub)
+
+    # commands -----------------------------------------------------------------
+
+    def _start(self, _):
+        self.say("👋 I'm <b>Tollbane</b>. I end charges you don't want, and I keep the proof.\n"
+                 + self.tag + "\n" + HELP)
+
+    def _account(self, _):
+        self._ask("profile", None, "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
+
+    def _subs(self, _):
+        subs = self.store.all("SELECT * FROM subscriptions ORDER BY status, company")
+        if not subs:
+            return self.say("I don't know any subscriptions yet. Send me a bank statement.")
+        lines = []
+        for s in subs:
+            state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
+            watch = leaks.watch_state(self.store, s)
+            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {money(s['cents'], s['currency'])} / {leaks.NAMES[s['period_days']]}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
+        rows = [[b(f"✂️ Cancel {s['company']}"[:40], f"cancel:{s['id']}")] for s in subs if s["status"] in ("active", "keep", "unsure", "not_proven")]
+        self.say("\n".join(lines), rows[:20])
+
+    def _status(self, _):
+        count = {r["status"]: r["n"] for r in self.store.all("SELECT status, count(*) n FROM subscriptions GROUP BY status")}
+        proven = self.store.one("SELECT count(*) n FROM subscriptions WHERE status='cancelled' AND confirmed_by='company'")["n"]
+        saved = sum(s["cents"] * 365 // s["period_days"] for s in self.store.all("SELECT * FROM subscriptions s WHERE status='cancelled' AND currency=? AND NOT EXISTS "
+                                                                                 "(SELECT 1 FROM leaks WHERE sub_id=s.id AND kind='after_cancel')", self.cfg.currency))
+        failed = self.store.one("SELECT count(*) n FROM jobs WHERE status IN ('failed','unknown')")["n"]
+        self.say(f"📊 <b>Scoreboard</b>\n{self.tag}Proven by the company: {proven}\nConfirmed by you: {count.get('cancelled', 0) - proven}\n"
+                 f"Not proven: {count.get('not_proven', 0)}\nWaiting: {count.get('waiting', 0)}\nFailed attempts: {failed}\n\n"
+                 f"Stopped so far: about {money(saved, self.cfg.currency)} a year.")
+
+    def _history(self, _):
+        rows = self.store.all("SELECT * FROM activity ORDER BY id DESC LIMIT 25")[::-1]
+        lines = [f"{r['at'][5:16].replace('T', ' ')}  {r['action']}: {r['result']}" + (f" ({r['detail'][:70]})" if r["detail"] else "") for r in rows]
+        self.say(f"🧾 <b>Last {len(rows)} steps</b> (UTC)\n<pre>{e(chr(10).join(lines))}</pre>\n"
+                 + ("✅ History checked: nothing was changed." if self.store.log_intact() else "🚨 The history was altered."))
+
+    def _trial(self, rest):
+        m = re.fullmatch(r"(.+?)\s+(\d{4}-\d{2}-\d{2})(?:\s+(\S+))?", rest)
+        try:
+            ends = date.fromisoformat(m[2]) if m else None
+        except ValueError:
+            ends = None
+        if not ends or ends <= self.store.clock().date():
+            return self.say("Tell me the name, the date it starts charging, and the price:\n<code>/trial Netflix 2027-01-15 15.99</code>")
+        due = max(self.store.clock().date(), ends - timedelta(days=2)).isoformat()
+        cost = f" for {m[3]}" if m[3] else ""
+        self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(NULL,'trial',?,?)", due, f"Your {m[1]} trial starts charging{cost} on {m[2]}. Cancel now if you don't want it.")
+        self.store.log("trial guard set", "ok", f"{m[1]} {m[2]}")
+        self.say(f"🎁 I'll warn you on {due}, before <b>{e(m[1])}</b> starts charging.")
+
+    def _proof(self, rest):
+        sub = self.store.sub(int(rest)) if rest.isdigit() else None
+        if not sub:
+            return self.say("Which one? For example <code>/proof 2</code>. See the numbers in /subs.")
+        self.worker.pack(sub["id"])
+
+    def _delete(self, _):
+        code = self.store.one("SELECT hex(randomblob(4)) c")["c"]
+        self.store.put("erase", code)
+        self.say("🗑 This erases every charge, approval, proof file and the whole history from Tollbane. It can't be undone.\n"
+                 "It won't cancel anything, and copies already in Box or this chat stay there.", [[b("Erase everything", f"erase:0:{code}")]])
+
+    def _erase(self, args):
+        if len(args) != 2 or self.store.get("erase") != args[1]:
+            return self.say("That button has expired. Use /delete again.")
+        if self.worker.busy():
+            return self.say("I'm in the middle of something. Press Stop first, then use /delete again.")
+        for folder in ("proof", "evidence"):
+            shutil.rmtree(self.cfg.data_dir / folder, ignore_errors=True)
+        self.store.erase()
+        self.say("🗑 Done. I've erased everything I had saved.")
+
+    # called by the worker -----------------------------------------------------
+
+    def _name(self, job):
+        return e(self.store.sub(job["sub_id"])["company"])
+
+    def started(self, job):
+        text = (f"✉️ Email sent to <b>{self._name(job)}</b>. I'm waiting for the reply.\n<b>Sent doesn't mean cancelled yet.</b>" if job["route"] == "email"
+                else f"📞 Calling <b>{self._name(job)}</b> now.")
+        rows = [[b("🛑 Stop the call", f"stop:{job['id']}")]] if job["route"] == "phone" else None
+        self._edit(job["message_id"], text, rows) if job["message_id"] else self.say(text, rows)
+
+    def failed(self, job, why):
+        self.say(f"⚠️ <b>{self._name(job)}</b>: that didn't work. {e(why)}\nNothing was cancelled.", [[b("Try another way", f"cancel:{job['sub_id']}")]])
+
+    def unknown(self, job, why):
+        self.say(f"❓ <b>{self._name(job)}</b>: {e(why)}. It may or may not have gone out, so I won't repeat it on my own.\n"
+                 "If you hear from them, paste it here.", [[b("Paste their reply", f"paste:{job['sub_id']}")], [b("Ask me to try again", f"cancel:{job['sub_id']}")]])
+
+    def retrying(self, job):
+        self.say(f"📵 Nobody answered at <b>{self._name(job)}</b>. I'll try again in an hour.", [[b("🛑 Stop", f"stop:{job['id']}")]])
+
+    def stranger(self, job, sender):
+        self.say(f"🕵️ Someone at {e(sender)} replied about <b>{self._name(job)}</b>, but that isn't the company's address. I saved it and I'm not counting it.")
+
+    def pending(self, job, verdict):
+        self.say(f"⏳ <b>{self._name(job)}</b>: {e(verdict.reason)} I'm still waiting.")
+
+    def silent(self, job):
+        self.say(f"🔇 <b>{self._name(job)}</b> hasn't replied in {self.cfg.nudge_days} days.", [[b("✉️ Follow up", f"follow:{job['sub_id']}")]])
+
+    def verdict(self, sub, verdict):
+        name, ref = e(sub["company"]), f"\nReference: <code>{e(verdict.reference)}</code>" if verdict.reference else ""
+        if verdict.status == checker.CANCELLED:
+            by = "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you, not checked by me"
+            return self.say(f"🎉 <b>{name}: Cancelled</b>\n{self.tag}{by}. {e(verdict.reason)}{ref}\n\nI'll watch for new charges. {e(leaks.watch_state(self.store, sub))}.")
+        if verdict.status == checker.PENDING:
+            return self.say(f"⏳ <b>{name}: Waiting</b>\n{e(verdict.reason)}", [[b("Paste their reply", f"paste:{sub['id']}")]])
+        self.say(f"⚠️ <b>{name}: Not proven</b>\n{self.tag}{e(verdict.reason)}{ref}\n\nI won't call this cancelled.",
+                 [[b("✉️ Ask for written proof", f"follow:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]])
+
+    def evidence(self, sub, name, content, boxed):
+        where = {True: "\nA copy is in your Box.", False: "\n⚠️ The Box copy failed. I still have mine.", None: ""}[boxed]
+        try:
+            self.tg.document(self.cfg.owner_id, name, content, f"📁 Evidence for <b>{e(sub['company'])}</b>. Open receipt.html first.{where}")
+        except ServiceError as err:
+            self.store.log("evidence not delivered", "error", str(err), sub["id"])
+            self.say("⚠️ I couldn't send the evidence file here. It's saved. Use /proof to try again.")
+
+    def reminder(self, r):
+        rows = None
+        if r["kind"] == "decide":
+            rows = [[b("✂️ Cancel it", f"cancel:{r['sub_id']}"), b("👍 Keep", f"keep:{r['sub_id']}")]]
+        extra = "\n📄 Please send your latest statement." if r["kind"] == "statement" else ""
+        self.say(f"⏰ {e(r['text'])}{extra}", rows)

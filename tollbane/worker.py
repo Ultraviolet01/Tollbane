@@ -1,0 +1,244 @@
+"""Carries out approved jobs. Saves before and after every outside action, so a crash can't cause a repeat."""
+import hashlib
+import json
+from datetime import date, timedelta
+
+from . import checker, evidence, lock
+from .db import iso
+from .leaks import GRACE
+from .services import ServiceError
+
+
+class Worker:
+    def __init__(self, store, cfg, services, ui):
+        self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
+
+    def recover(self):
+        """On start-up: anything caught mid-send may or may not have gone out, so ask instead of repeating."""
+        for job in self.store.all("SELECT * FROM jobs WHERE status='sending'"):
+            self._unknown(job, "Tollbane restarted while this was being sent")
+
+    def tick(self):
+        now = self.store.now()
+        for job in self.store.all("SELECT * FROM jobs WHERE status='queued' AND run_after<=?", now):
+            self._guard(self._start, job)
+        for job in self.store.all("SELECT * FROM jobs WHERE status='calling'"):
+            self._guard(self._follow_call, job)
+        self._read_mail()
+        self._nudge()
+        for r in self.store.all("SELECT * FROM reminders WHERE done=0 AND due<=?", now[:10]):
+            self.ui.reminder(r)
+            self.store.run("UPDATE reminders SET done=1 WHERE id=?", r["id"])
+            self.store.log("reminder sent", "ok", r["text"], r["sub_id"])
+
+    def busy(self):
+        return bool(self.store.one("SELECT 1 FROM jobs WHERE status IN ('queued','sending','calling')"))
+
+    def _guard(self, step, job):
+        try:
+            step(job)
+        except ServiceError as e:
+            self.store.log("service problem", "error", str(e), job["sub_id"], job["id"])
+
+    def _set(self, job, status, **more):
+        fields = {"status": status, **more}
+        if status in ("done", "failed", "stopped", "unknown"):
+            fields["finished_at"] = self.store.now()
+        self.store.run(f"UPDATE jobs SET {','.join(k + '=?' for k in fields)} WHERE id=?", *fields.values(), job["id"])
+
+    def _sub(self, sub_id, **fields):
+        self.store.run(f"UPDATE subscriptions SET {','.join(k + '=?' for k in fields)} WHERE id=?", *fields.values(), sub_id)
+
+    # starting -----------------------------------------------------------------
+
+    def _start(self, job):
+        with self.store.tx():
+            # Claiming and checking Stop happen together, so Stop can't slip in between.
+            if not self.store.run("UPDATE jobs SET status='sending', attempts=attempts+1, started_at=? "
+                                  "WHERE id=? AND status='queued' AND stop_requested=0",
+                                  self.store.now(), job["id"]).rowcount:
+                return
+            approval = self.store.one("SELECT * FROM approvals WHERE id=?", job["approval_id"])
+            try:
+                if job["attempts"] == 0:
+                    action, payload = lock.spend(self.store, job)
+                else:                                    # a retry of a call nobody answered
+                    action, payload = approval["action"], json.loads(approval["payload"])
+            except lock.Locked as e:
+                self._set(job, "failed", note=str(e))
+                self.store.log("blocked by approval lock", "stopped", str(e), job["sub_id"], job["id"])
+                self.ui.failed(job, str(e))
+                return
+            self.store.log(f"{job['route']} starting", "ok", payload.get("to", ""), job["sub_id"], job["id"])
+        if job["route"] == "pack":
+            return self._dispute(job)
+        try:
+            if job["route"] == "email":
+                if not self.services.mail:
+                    raise ServiceError("Email is not set up yet")
+                message_id, thread = self.services.mail.send(payload["to"], payload["subject"], payload["body"])
+                self._set(job, "waiting", external_id=message_id, thread_id=thread)
+                self.store.log("email sent", "ok", f"{payload['to']}: {payload['subject']}", job["sub_id"], job["id"])
+            else:
+                if not self.services.phone:
+                    raise ServiceError("Phone calls are not set up yet")
+                call_id = self.services.phone.start(payload["to"], payload)
+                self._set(job, "calling", external_id=call_id)
+                self.store.log("call started", "ok", payload["to"], job["sub_id"], job["id"])
+        except ServiceError as e:
+            if e.sent_maybe:
+                return self._unknown(job, str(e))
+            self._set(job, "failed", note=str(e))
+            self.store.log(f"{job['route']} failed", "error", str(e), job["sub_id"], job["id"])
+            return self.ui.failed(job, str(e))
+        sub = self.store.sub(job["sub_id"])
+        self._sub(sub["id"], status="waiting", route=job["route"], requested_at=sub["requested_at"] or self.store.now())
+        self.ui.started(self.store.job(job["id"]))
+
+    def _unknown(self, job, why):
+        self._set(job, "unknown", note=why)
+        self.store.log(f"{job['route']} may have gone out", "unknown", why, job["sub_id"], job["id"])
+        self._sub(job["sub_id"], status="not_proven")
+        self.ui.unknown(job, why)
+
+    # stop ---------------------------------------------------------------------
+
+    def stop(self, job_id):
+        """Returns the sentence to show the user."""
+        with self.store.tx():
+            job = self.store.job(job_id)
+            if not job:
+                return "I can't find that job."
+            self.store.run("UPDATE jobs SET stop_requested=1 WHERE id=?", job_id)
+            self.store.log("stop pressed", job["status"], "", job["sub_id"], job_id)
+            if job["status"] == "queued":
+                self._set(job, "stopped")
+                return "Stopped. Nothing was sent."
+        if job["status"] == "calling":
+            try:
+                self.services.phone.stop(job["external_id"])
+                self.store.log("call ended by stop", "ok", "", job["sub_id"], job_id)
+                return "I ended the call. I'll check what was said before it stopped."
+            except ServiceError as e:
+                self.store.log("call could not be ended", "error", str(e), job["sub_id"], job_id)
+                return "I couldn't end the call. It will stop at its time limit."
+        if job["status"] in ("waiting", "sending"):
+            return "It's already sent and I can't take it back. I'll keep watching for the reply."
+        return "This one has already finished."
+
+    # answers ------------------------------------------------------------------
+
+    def _follow_call(self, job):
+        s = self.services.phone.status(job["external_id"])
+        if not s["ended"]:
+            return
+        self.store.log("call ended", s["reason"] or "ended", "", job["sub_id"], job["id"])
+        if not s["reached"]:
+            if job["attempts"] < self.cfg.max_call_attempts and not job["stop_requested"]:
+                self._set(job, "queued", run_after=iso(self.store.clock() + timedelta(hours=1)))
+                self.store.log("call retry planned", "ok", "Nobody answered. Trying again in an hour.", job["sub_id"], job["id"])
+                return self.ui.retrying(job)
+            self._set(job, "failed", note="Nobody answered")
+            self._sub(job["sub_id"], status="active")
+            self.store.log("call gave up", "failed", "Nobody answered", job["sub_id"], job["id"])
+            return self.ui.failed(job, "Nobody answered.")
+        second = None
+        if s["recording"] and self.services.ears:
+            try:
+                second = self.services.ears.transcribe(s["recording"])
+                self.store.log("second transcript made", "ok", "", job["sub_id"], job["id"])
+            except ServiceError as e:
+                self.store.log("second transcript failed", "error", str(e), job["sub_id"], job["id"])
+        verdict = checker.judge_call(s["transcript"], second, self.services.ai)
+        if second:
+            self.save_proof(job["sub_id"], job["id"], "phone", "second-transcript", "Second transcriber", second,
+                            checker.Verdict("supporting", "A separate transcript used to check the call."))
+        self.save_proof(job["sub_id"], job["id"], "phone", "call-transcript", "Company phone line", s["transcript"], verdict,
+                        external_id=f"call:{job['external_id']}")
+        self._set(job, "done", note=verdict.reason)
+        self.settle(job["sub_id"], verdict, "company", job["id"])
+
+    def _read_mail(self):
+        jobs = self.store.all("SELECT * FROM jobs WHERE route='email' AND status='waiting' ORDER BY id DESC")
+        if not jobs or not self.services.mail:
+            return
+        try:
+            inbound = self.services.mail.inbound()
+            for m in reversed(inbound):
+                if self.store.one("SELECT 1 FROM proof WHERE external_id=?", m["id"]):
+                    continue
+                job = next((j for j in jobs if (m["thread"] and m["thread"] == j["thread_id"])
+                            or f"[TB-{j['sub_id']}]" in m["subject"]), None)
+                if job and self.store.job(job["id"])["status"] == "waiting":
+                    self._judge_reply(job, m, self.services.mail.text(m["id"]))
+        except ServiceError as e:
+            self.store.log("inbox check failed", "error", str(e))
+
+    def _judge_reply(self, job, m, text):
+        contact = json.loads(self.store.one("SELECT payload FROM approvals WHERE id=?", job["approval_id"])["payload"])["to"]
+        verdict = checker.judge_email(text, m["from"], contact, self.services.ai)
+        self.store.log("reply received", "ok", f"From {m['from']}", job["sub_id"], job["id"])
+        self.save_proof(job["sub_id"], job["id"], "email", "email-reply", m["from"], text, verdict, external_id=m["id"])
+        if not checker.same_company(m["from"], contact):
+            return self.ui.stranger(job, m["from"])       # keep waiting for the real company
+        if verdict.status == checker.PENDING:
+            return self.ui.pending(job, verdict)
+        self._set(job, "done", note=verdict.reason)
+        self.settle(job["sub_id"], verdict, "company", job["id"])
+
+    def save_proof(self, sub_id, job_id, route, kind, source, text, verdict, external_id=None, file=None, digest=None):
+        digest = digest or hashlib.sha256((text or "").encode()).hexdigest()
+        self.store.run("INSERT INTO proof(sub_id,job_id,route,kind,source,external_id,text,file,sha256,reference,"
+                       "verdict,reason,practice,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", sub_id, job_id, route, kind, source,
+                       external_id, text, file, digest, verdict.reference, verdict.status, verdict.reason,
+                       int(self.cfg.practice), self.store.now())
+        self.store.log("proof saved", verdict.status, f"{kind}: {verdict.reason}", sub_id, job_id)
+
+    def settle(self, sub_id, verdict, by, job_id=None):
+        sub = self.store.sub(sub_id)
+        with self.store.tx():
+            if verdict.status == checker.CANCELLED:
+                self._sub(sub_id, status="cancelled", confirmed_at=self.store.now(), confirmed_by=by,
+                          requested_at=sub["requested_at"] or self.store.now())
+                due = max(date.fromisoformat(sub["next_bill"]), date.fromisoformat(self.store.now()[:10])) + timedelta(days=GRACE + 1)
+                self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(?,?,?,?)", sub_id, "statement",
+                               due.isoformat(), f"Time to check that {sub['company']} really stopped billing you.")
+            else:
+                self._sub(sub_id, status="not_proven" if verdict.status == checker.NOT_PROVEN else "waiting")
+            self.store.log("checker decided", verdict.status, verdict.reason, sub_id, job_id)
+        self.ui.verdict(self.store.sub(sub_id), verdict)
+        if verdict.status == checker.CANCELLED:
+            self.pack(sub_id)
+
+    # evidence -----------------------------------------------------------------
+
+    def pack(self, sub_id, letter=None):
+        name, content = evidence.build(self.store, self.cfg, sub_id, letter)
+        folder = self.cfg.data_dir / "evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(content)
+        self.store.log("evidence pack made", "ok", f"{name} sha256 {hashlib.sha256(content).hexdigest()}", sub_id)
+        boxed = None
+        if self.services.box:
+            try:
+                file_id = self.services.box.upload(name, content)
+                boxed = True
+                self.store.log("evidence copied to Box", "ok", f"Box file {file_id}", sub_id)
+            except ServiceError as e:
+                boxed = False
+                self.store.log("evidence copied to Box", "error", str(e), sub_id)
+        self.ui.evidence(self.store.sub(sub_id), name, content, boxed)
+
+    def _dispute(self, job):
+        sub = self.store.sub(job["sub_id"])
+        name = (self.store.get("profile") or {}).get("name", "")
+        self.pack(sub["id"], evidence.dispute_letter(self.store, sub, name))
+        self._set(job, "done")
+        self.store.log("dispute pack ready", "ok", "Not sent. The owner takes it to the bank.", sub["id"], job["id"])
+
+    def _nudge(self):
+        cutoff = iso(self.store.clock() - timedelta(days=self.cfg.nudge_days))
+        for job in self.store.all("SELECT * FROM jobs WHERE status='waiting' AND nudged=0 AND started_at<=?", cutoff):
+            self.store.run("UPDATE jobs SET nudged=1 WHERE id=?", job["id"])
+            self.store.log("no reply yet", "waiting", f"{self.cfg.nudge_days} days", job["sub_id"], job["id"])
+            self.ui.silent(job)
