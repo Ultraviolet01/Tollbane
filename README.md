@@ -41,12 +41,14 @@ In live mode the owner of the account sends the email, because companies trust t
 2. It looks in your Gmail for the company's answer. Only an answer from the company's own address counts.
 3. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
 
-### Setting up Gmail
+Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. To switch Google on:
 
-Sign in on your website and open `/setup`, which only the owner can see. It has the steps and a place to paste the codes. There are two ways:
+1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
+2. Set up the consent screen as **External**. Use `/privacy` on your site as the privacy policy.
+3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
+4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
 
-- **Composio:** its Google app is already approved, so anybody can connect. Google's page says "Composio" and asks for full Gmail access, because Composio has no smaller option, and Composio keeps the permission. `tollbane/composio.py` only lets through reading, and sending what was approved. You must set the project's OAuth callback verifier URL to `https://your-site/gmail/back`. Without it, a link sent to somebody else could connect their Gmail to the sender's account, so Tollbane refuses to connect.
-- **Your own Google app:** Google's page says "Tollbane" and asks only for `gmail.readonly` and `gmail.send`. Up to 100 people can use it until Google has reviewed it, and because it reads mail that includes a yearly security assessment.
+While the Google app is in testing, only people on its test list can use it, up to 100. Opening it to everyone needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
 
 Only the owner can also let Tollbane write from its own address or phone. Guests never can.
 

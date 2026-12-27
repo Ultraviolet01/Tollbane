@@ -282,7 +282,7 @@ class Services:
     def __init__(self, cfg, store, ai=None):
         self.ai = ai
         self.gmail = None                                 # reading works in practice mode too; sending is refused by the lock
-        if cfg.site_url and (cfg.composio_key or cfg.google_client_id):
+        if cfg.google_client_id and cfg.site_url:
             from .gmail import Gmail
             self.gmail = Gmail(cfg, store)
         self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None

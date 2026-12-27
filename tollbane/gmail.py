@@ -1,13 +1,12 @@
-"""The person's own Gmail, reached through our own Google app or through Composio.
+"""Google: signing in, and the person's own Gmail.
 
 Tollbane may read Gmail to find receipts and company replies, and send an email once it is approved.
-It never changes or deletes anything.
+It can't change or delete anything: it never asks Google for that.
 """
 import base64
 import hashlib
 import json
 import re
-import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +14,6 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from urllib.parse import quote, urlencode
 
-from .composio import Composio
 from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
@@ -23,9 +21,7 @@ SEND = "https://www.googleapis.com/auth/gmail.send"
 
 
 class Google:
-    """Asking for permission with our own Google app. Knows nothing about any one person."""
-
-    name = "google"
+    """Asking for permission. Knows nothing about any one person."""
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -43,27 +39,6 @@ class Google:
         return self.cfg.google_auth_url + "?" + urlencode({
             "client_id": self.cfg.google_client_id, "redirect_uri": self._back, "response_type": "code", "scope": f"openid email profile {READ} {SEND}",
             "access_type": "offline", "prompt": prompt, "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
-
-    def begin(self, accounts, person_id, next_url, prompt="select_account"):
-        """Returns (state for the browser's cookie, address to send them to)."""
-        state, verifier = accounts.start_google(person_id, next_url)
-        return state, self.address(state, verifier, prompt)
-
-    def returned(self, state, query):
-        """True if this browser started it: the cookie and Google's answer carry the same state."""
-        return bool(state) and secrets.compare_digest(state.encode(), query.get("state", "").encode())
-
-    def finish(self, start, query):
-        if not query.get("code"):
-            return None
-        got = self.exchange(query["code"], start["verifier"])
-        if got["id"] and got["email"] and not got["allowed"]:
-            self.revoke(got["token"])                     # they left a box unticked
-        return {**got, "keep": {"refresh": got["refresh"]} if got["refresh"] else None}
-
-    def drop(self, kept, for_good=True):
-        if for_good:
-            self.revoke(kept.get("refresh"))
 
     def exchange(self, code, verifier):
         """Returns who they are and what they allowed."""
@@ -88,16 +63,11 @@ class Google:
         return call("Google", "POST", url, data=urlencode(fields).encode(), headers={"Content-Type": "application/x-www-form-urlencoded"}, raw=raw)
 
 
-def door(cfg):
-    """How people connect Gmail."""
-    return Composio(cfg) if cfg.composio_key else Google(cfg)
-
-
 class Gmail:
     """One person's Gmail."""
 
     def __init__(self, cfg, store):
-        self.google, self.composio, self.cfg, self.store = Google(cfg), Composio(cfg), cfg, store
+        self.google, self.cfg, self.store = Google(cfg), cfg, store
         self.lock, self.access, self.until, self.looked = threading.Lock(), "", 0, 0
 
     @property
@@ -105,17 +75,10 @@ class Gmail:
         """The connected Gmail address, or "" if there is none."""
         return (self.store.get("gmail") or {}).get("email", "")
 
-    def connect(self, email, keep):
-        """`keep` is what we need later: Google's lasting permission, or the name of the connection at Composio."""
-        old = self.store.get("gmail") or {}
-        if old:
-            self._door(old).drop(old, for_good=old["email"] != email)
-        self.store.put("gmail", {"email": email, **keep})
+    def connect(self, email, refresh):
+        self.store.put("gmail", {"email": email, "refresh": refresh})
         self.access, self.until = "", 0
         self.store.log("Gmail connected", "ok", email)
-
-    def _door(self, kept):
-        return self.composio if "account" in kept else self.google
 
     def disconnect(self, tell_google=True):
         kept = self.store.get("gmail") or {}
@@ -123,7 +86,7 @@ class Gmail:
         self.access, self.until = "", 0
         if kept:
             if tell_google:
-                self._door(kept).drop(kept)
+                self.google.revoke(kept["refresh"])
             self.store.log("Gmail disconnected", "ok", kept["email"])
 
     def _headers(self):
@@ -144,21 +107,7 @@ class Gmail:
             return {"Authorization": f"Bearer {self.access}"}
 
     def _get(self, path, **query):
-        return self._call("GET", path, query)
-
-    def _call(self, method, path, query=None, body=None):
-        kept, query = self.store.get("gmail") or {}, query or {}
-        if "account" not in kept:
-            address = f"{self.cfg.gmail_url}/gmail/v1/users/me/{path}" + (f"?{urlencode(query)}" if query else "")
-            return call("Gmail", method, address, body, self._headers())
-        try:
-            return self.composio.gmail(kept, method, path, query.items(), body)
-        except ServiceError as err:
-            if err.code in (400, 401, 403, 404, 410) and not self.composio.alive(kept):
-                self.store.put("gmail", {})
-                self.store.log("Gmail disconnected", "error", "The permission has ended.")
-                raise ServiceError("Gmail needs to be connected again") from None
-            raise
+        return call("Gmail", "GET", f"{self.cfg.gmail_url}/gmail/v1/users/me/{path}?{urlencode(query, doseq=True)}", headers=self._headers())
 
     # reading ------------------------------------------------------------------
 
@@ -192,10 +141,10 @@ class Gmail:
                 yield got
 
     def replies(self, tags, threads):
-        """Messages about our requests, from anyone but the person. Not too often."""
+        """Messages about our requests, from anyone but the person. At most once a minute."""
         if time.monotonic() < self.looked:
             return []
-        self.looked = time.monotonic() + (300 if "account" in (self.store.get("gmail") or {}) else 60)   # Composio counts every call
+        self.looked = time.monotonic() + 60
         ids = self.search("{" + " ".join(f'subject:"{t}"' for t in tags) + "}", 100) if tags else []
         for thread in threads:
             try:
@@ -212,7 +161,7 @@ class Gmail:
         if not self.address or self.address != payload["from"]:
             raise ServiceError("That Gmail account is no longer connected")
         raw = base64.urlsafe_b64encode(_message(payload).as_bytes()).decode()
-        got = self._call("POST", "messages/send", body={"raw": raw})
+        got = call("Gmail", "POST", f"{self.cfg.gmail_url}/gmail/v1/users/me/messages/send", {"raw": raw}, self._headers())
         return got.get("id", ""), got.get("threadId", "")
 
 

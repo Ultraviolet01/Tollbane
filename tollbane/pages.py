@@ -37,9 +37,7 @@ MONTHS = "January February March April May June July August September October No
 GOOGLE = ('<svg aria-hidden="true" width="20" height="20" viewBox="0 0 48 48"><path fill="#4285F4" d="M45 24.5c0-1.6-.1-2.800-.4-4H24v7.500h12c-.2 2-1.500 5-4.500 7l6.600 5.200C42.700 36.700 45 31.100 45 24.500"/>'
           '<path fill="#34A853" d="M24 46c6 0 11-2 14.600-5.400l-7-5.400c-1.800 1.300-4.300 2.200-7.600 2.200-5.900 0-10.800-3.900-12.600-9.200l-7.200 5.500C7.900 41 15.300 46 24 46"/><path fill="#FBBC05" d="M11.400 28.200c-.5-1.300-.7-2.700-.7-4.200s.3-2.900.7-4.200l-7.100-5.600C2.800 17.100 2 20.500 2 24s.8 6.900 2.300 9.800z"/>'
           '<path fill="#EB4335" d="M24 10.600c4.100 0 6.900 1.800 8.500 3.300l6.200-6C35 4.300 30 2 24 2 15.300 2 7.900 7 4.300 14.200l7.100 5.600C13.200 14.500 18.100 10.600 24 10.600"/></svg>')
-READS = "Tollbane reads receipts to find what you pay for, and company replies to your requests. It sends an email only after you approve it. It never changes or deletes anything."
-COMPOSIO = ("Google’s page will say <strong>Composio</strong>, the service Tollbane uses to reach Gmail. It will ask for full access, because Composio has no smaller option. "
-            "Tollbane’s own code only allows reading, and sending what you approve.")
+READS = "Tollbane reads receipts to find what you pay for, and company replies to your requests. It sends an email only after you approve it. It can’t change or delete anything."
 
 
 # small parts -----------------------------------------------------------------------------------------
@@ -57,7 +55,7 @@ def two(first, second, size="m", tag="h1"):
     return f'<{tag} class="two {size}"><span>{first}</span><span>{second}</span></{tag}>'
 
 
-def gmail_button(label, href="/gmail"):
+def google_button(label, href="/google"):
     return f'<a class="btn google big full" href="{href}">{GOOGLE}<span>{label}</span></a>'
 
 
@@ -142,32 +140,30 @@ def head(first, second, text=""):
 
 # signing in ------------------------------------------------------------------------------------------
 
-def choose(closed, practice, via):
-    """The front door: connecting Gmail signs you in, or Telegram does."""
-    says = f'<p class="note s">{COMPOSIO}</p>' if via == "composio" else ""
+def choose(closed, practice):
+    """The front door: Google, which also connects Gmail, or Telegram."""
     note = "<p class='note center'>Tollbane is being tested, so only invited people can sign in for now.</p>" if closed else ""
     soon = " Real cancelling is coming soon. For now, a made-up company replies." if practice else ""
     return flow(0, head("Let’s find what", "you’re still paying for.", "Connect your Gmail and you’re in. There’s no account to make.")
-                + f'''<div class="card pad">{gmail_button("Connect Gmail")}<p class="s center">{READS}</p>{says}
+                + f'''<div class="card pad">{google_button("Connect Gmail")}<p class="s center">{READS}</p>
 <div class="or">or</div>{link("Continue with Telegram", "/login?with=telegram", "white big full", dot=True)}<p class="s center">You’ll connect Gmail in the next step.</p></div>{note}
 <p class="p center">No password. No bank login.{soon} <a href="/privacy">How your data is used</a></p>''')
 
 
-def connect(token, via):
+def connect(token):
     """Someone who came in with Telegram still needs Gmail."""
     return flow(0, head("One more step:", "your Gmail.", "It’s how Tollbane finds what you pay for, and how it writes to companies as you.")
-                + f'''<div class="card pad">{gmail_button("Connect Gmail")}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
-<li class="row g12">{icon("check", 21)}<span>Sends an email only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Never changes or deletes your email</span></li></ul>{f'<p class="note s">{COMPOSIO}</p>' if via == "composio" else ""}</div>
+                + f'''<div class="card pad">{google_button("Connect Gmail")}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
+<li class="row g12">{icon("check", 21)}<span>Sends an email only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Can’t change or delete your email</span></li></ul></div>
 <div class="wrapf g12" style="justify-content:center">{press("Sign out", "/logout", token, "text")}{link("Erase my account", "/erase", "text")}</div>''')
 
 
-def gmail_problem(how, signed_in):
+def google_problem(how, signed_in):
     text = {"boxes": ("Both boxes", "are needed.", "Google showed two boxes, for reading and for sending. Tollbane needs both to work."),
             "taken": ("That Gmail is", "already used.", "It belongs to another Tollbane account. Choose a different one, or sign in with it instead."),
-            "away": ("Gmail isn’t", "answering.", "Please try again in a minute."),
             "closed": ("Not open", "just yet.", "Tollbane is being tested, so only invited people can sign in.")}.get(
                 how, ("Nothing was", "connected.", "Google’s page was closed, or it took too long."))
-    again = "" if how == "closed" else gmail_button("Try again")
+    again = "" if how == "closed" else google_button("Try again")
     return flow(None, head(*text) + f'<div class="card pad">{again}{link("Back to Settings" if signed_in else "Go back", "/settings" if signed_in else "/", "white big full")}</div>')
 
 
@@ -306,7 +302,7 @@ def reach(sub, known, token, practice, searched, routes, connect=False):
     page = known.get("cancel_url") or ""
     seen = f'From {e(known["url"].split("//")[-1][:60])}. ' if web and known.get("url") else ""
     offer = (f'<li class="item gold">{tint("mail", True)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Send from your Gmail</h2><p>One tap after you approve</p>'
-             f'<p class="s">Companies trust the email on your account</p></div>{link("Connect", f"/gmail?next=/sub/{i}/reach")}</li>') if connect and known.get("email") else ""
+             f'<p class="s">Companies trust the email on your account</p></div>{link("Connect", f"/google?next=/sub/{i}/reach")}</li>') if connect and known.get("email") else ""
     items = (offer + option("mail", "gmail", "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
              + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
@@ -502,9 +498,9 @@ def settings(person, last, box, profile, token, gmail, google, telegram, owner):
     on = pill("yes", "Connected")
     who = f'@{e(person["username"])}' if person["username"] else "Your chat with the bot"
     if gmail:
-        mail = row("mail", "Gmail", on, f"{e(gmail)}. Reads receipts and replies, and sends only after your yes", link("Change", "/gmail?next=/settings", "white"))
+        mail = row("mail", "Gmail", on, f"{e(gmail)}. Reads receipts and replies, and sends only after your yes", link("Change", "/google?next=/settings", "white"))
     elif google:
-        mail = row("mail", "Gmail", "", "Finds what you pay for, and sends what you approve", link("Connect", "/gmail", ""))
+        mail = row("mail", "Gmail", "", "Finds what you pay for, and sends what you approve", link("Connect", "/google", ""))
     else:
         mail = row("mail", "Gmail", pill("idle", "Not yet"), "Soon: find subscriptions, and send approved requests from your own address", link("Set up", "/setup", "white") if owner else "")
     chat = (row("send", "Telegram", on, f"{who}. Your chat answers only you", link("Change", "/telegram?again=1", "white"), press("Remove", "/telegram/off", token, "text") if person["google_id"] else "") if telegram
@@ -520,29 +516,20 @@ def settings(person, last, box, profile, token, gmail, google, telegram, owner):
 <div class="wrapf g12">{link("Erase everything", "/erase", "danger", "trash")}{link("Download my data", "/export", "white", "download")}</div></section>'''
 
 
-def setup(token, site, via):
+def setup(token, site, saved):
     """Only the owner sees this."""
-    out = lambda label, address: f'<a href="{address}" target="_blank" rel="noopener noreferrer">{label}</a>'
-    form = lambda fields, button: (f'<form class="card pad" method="post" action="/setup" autocomplete="off"><input type="hidden" name="token" value="{token}">{fields}<button class="btn big full">{button}</button>'
-                                   '<p class="s">Only you can open this page. What you paste is kept on your own server and never shown again.</p></form>')
-    field = lambda label, name, kind="password", hint="": f'<label class="field"><span>{label}</span><input name="{name}" type="{kind}" required maxlength="200" autocomplete="off" placeholder="{hint}"></label>'
-    steps = lambda items: '<ol class="lines">' + "".join(f'<li class="row g16" style="align-items:flex-start"><span class="tile">{n}</span><div class="fill"><h2 class="h3">{title}</h2><p class="p p17">{text}</p></div></li>'
-                                                         for n, (title, text) in enumerate(items, 1)) + "</ol>"
-    back_to = f"<br><code class='any'>{e(site)}/gmail/back</code>"
-    cloud = "https://console.cloud.google.com/"
-    done = {"composio": "Gmail works through Composio", "google": "Gmail works through your own Google app"}.get(via)
-    done = f'<p class="note" role="status"><strong>{done}.</strong> <a href="/gmail">Connect your Gmail</a> to try it.</p>' if done else ""
-    return f'''{back("Settings", "/settings")}{two("Set up Gmail,", "<em>step by step.</em>")}{done}{steps([
-        (out("Open Composio", "https://dashboard.composio.dev"), "Make a free account. Choose Platform, then open your project."),
-        ("Protect your users", f"In Settings, General, Configuration, find the <strong>OAuth callback verifier URL</strong> and set it to exactly this. Tollbane refuses to connect anybody without it.{back_to}"),
-        ("Add your name", "On the same page, set the app name to Tollbane, so people see it."),
-        ("Make a key", "In Settings, API Keys, press Create API Key. Full access is the simplest. Copy it and paste it below.")])}
-{form(field("Composio API key", "composio_key"), "Save the key")}
-<details class="band"><summary style="cursor:pointer;font-weight:500">Use your own Google app instead</summary><div class="col g24" style="padding-top:18px"><p class="p">People will see Tollbane’s name and smaller permissions. But only 100 people can connect until Google has reviewed it.</p>{steps([
-        (out("Make a project", cloud + "projectcreate"), "Name it Tollbane and press Create."), (out("Switch on the Gmail API", cloud + "apis/library/gmail.googleapis.com"), "Press Enable."),
-        (out("Fill in the app’s details", cloud + "auth/overview"), "Press Get started, and choose <strong>External</strong>."), (out("Add testers", cloud + "auth/audience"), "Under Test users, add the Gmail address of everyone who will try it."),
-        (out("Make the codes", cloud + "auth/clients"), f"Press Create client, choose <strong>Web application</strong>, and add this under <strong>Authorized redirect URIs</strong>:{back_to}")])}
-{form(field("Client ID", "client_id", "text", "….apps.googleusercontent.com") + field("Client secret", "secret"), "Save the codes")}</div></details>'''
+    to = lambda label, address: f'<a href="https://console.cloud.google.com/{address}" target="_blank" rel="noopener noreferrer">{label}</a>'
+    steps = [(to("Make a project", "projectcreate"), "Name it Tollbane and press Create. Check it’s the project selected at the top of the page."),
+             (to("Switch on the Gmail API", "apis/library/gmail.googleapis.com"), "Press Enable."),
+             (to("Fill in the app’s details", "auth/overview"), "Press Get started. App name: Tollbane. Choose your email, then <strong>External</strong>, then your email again. Agree and press Create."),
+             (to("Add yourself as a tester", "auth/audience"), "Under Test users, press Add users, type your Gmail address and save. While you are testing, only people on this list can connect, up to 100."),
+             (to("Make the codes", "auth/clients"), f"Press Create client and choose <strong>Web application</strong>. Under <strong>Authorized redirect URIs</strong>, add exactly this, then press Create:<br><code class='any'>{e(site)}/gmail/back</code>"),
+             ("Paste the two codes below", "Google shows the secret only once, so copy it before you close that box.")]
+    rows = "".join(f'<li class="row g16" style="align-items:flex-start"><span class="tile">{n}</span><div class="fill"><h2 class="h3">{title}</h2><p class="p p17">{text}</p></div></li>' for n, (title, text) in enumerate(steps, 1))
+    done = '<p class="note" role="status"><strong>The codes are saved.</strong> People can connect Gmail now. <a href="/google">Connect your Gmail</a>.</p>' if saved else ""
+    return f'''{back("Settings", "/settings")}{two("Set up Gmail,", "<em>step by step.</em>")}{done}<ol class="lines">{rows}</ol>
+<form class="card pad" method="post" action="/setup" autocomplete="off"><input type="hidden" name="token" value="{token}"><label class="field"><span>Client ID</span><input name="client_id" required maxlength="200" placeholder="….apps.googleusercontent.com"></label>
+<label class="field"><span>Client secret</span><input name="secret" type="password" required maxlength="200" autocomplete="off"></label><button class="btn big full">Save the codes</button><p class="s">Only you can open this page. The codes are kept on your own server and never shown again.</p></form>'''
 
 
 def erase(token, waiting_for):
@@ -556,14 +543,11 @@ def message(first, second, text, button="Go home", href="/"):
     return flow(None, head(first, second, text) + f'<p class="center">{link(button, href, "big")}</p>')
 
 
-def privacy(practice, via):
-    where = ("""<li>Tollbane reaches Gmail through <a href="https://composio.dev">Composio</a>. Composio keeps the permission you give, which is for full Gmail access, and passes the emails to Tollbane.</li>
-<li>Changing Gmail or erasing your account deletes the connection and cancels the permission. You can also cancel it yourself in your <a href="https://myaccount.google.com/connections">Google account</a>.</li>""" if via == "composio" else
-             "<li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>")
+def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
 <li>It searches for words like “receipt” and “subscription”. It keeps the company, price and date of what you pay for regularly, not the emails.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
-<li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li>{where}
-<li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if via else ""
+<li>To read receipts, their text goes to Anthropic’s AI. It isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. Changing Gmail or erasing your account deletes them and tells Google to cancel the permission.</li>
+<li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
@@ -621,7 +605,7 @@ def landing(signed_in, bot_url, practice, closed, google=False):
 {faq("Is it cancelling real subscriptions?", "Very soon. For now a made-up company replies, so you can try every step safely.") if practice else ""}
 {faq("Can it do anything without asking me?", "No. The approval lock is ordinary code. The AI can’t approve, send or cancel anything, and fees or offers can’t be approved at all.")}
 {faq("Do I have to connect my bank?", "No. You send a statement as a CSV or PDF. Tollbane never asks for a bank login.")}
-{faq("What does it do in my Gmail?", "It reads receipts to find what you pay for, reads company replies to your requests, and sends an email only after you approve it. It never changes or deletes anything, and you can disconnect it at any time." if google else "Nothing yet. Soon you can connect Gmail so it can find receipts for you, and send a request from your own address after you approve it.")}
+{faq("What does it do in my Gmail?", "It reads receipts to find what you pay for, reads company replies to your requests, and sends an email only after you approve it. It can’t change or delete anything, and you can disconnect it at any time." if google else "Nothing yet. Soon you can connect Gmail so it can find receipts for you, and send a request from your own address after you approve it.")}
 {faq("What if a company only takes calls?", "It can call for you. It says it’s an AI and that the call is recorded, then asks for a cancellation and a reference number.")}
 {faq("How do I leave Tollbane?", "One button in Settings. No call, no survey, no offers.")}</div></div></section>
 <section class="end"><div class="wrap col mid g30">{two("Stop paying for things", "you <em>don’t use.</em>", "xl", "h2")}<p class="lead">{"No password. No bank login. Just connect your Gmail." if google else "No password. No bank login. Just your Telegram."}</p>{cta}</div></section></main>
