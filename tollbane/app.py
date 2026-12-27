@@ -17,6 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import ais
 from .bot import Bot
 from .config import Config
 from .db import Store
@@ -35,10 +36,7 @@ class Tollbane:
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         cfg.data_dir.chmod(0o700)
         self.cfg, self.store = cfg, Store(cfg.data_dir / "tollbane.db", clock)
-        ai = None
-        if cfg.claude_url:
-            from .ai import Claude
-            ai = Claude(cfg.claude_url, cfg.claude_model)
+        ai = ais.build(cfg)
         services = services or Services(cfg, self.store, ai)
         self.telegram = telegram or Telegram(cfg.telegram_url, cfg.telegram_file_url)
         self.bot = Bot(self.store, cfg, self.telegram, services)

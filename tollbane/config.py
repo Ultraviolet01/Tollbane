@@ -25,8 +25,17 @@ class Config:
     agentmail_inbox: str = field(default_factory=lambda: _env("AGENTMAIL_INBOX"))
     vapi_url: str = field(default_factory=lambda: _env("VAPI_URL"))
     vapi_phone_id: str = field(default_factory=lambda: _env("VAPI_PHONE_ID"))
+    call_countries: str = field(default_factory=lambda: _env("TOLLBANE_CALLS", "+1"))      # a free Vapi number can only ring the US
     deepgram_url: str = field(default_factory=lambda: _env("DEEPGRAM_URL"))
     box_url: str = field(default_factory=lambda: _env("BOX_URL"))
+    ai_order: str = field(default_factory=lambda: _env("AI_ORDER", "gemini,okeymeta,groq"))      # who reads. The next one takes over when one can't answer
+    ai_search: str = field(default_factory=lambda: _env("AI_SEARCH", "claude,gemini,okeymeta,groq"))      # who looks up how to cancel, on the web
+    gemini_url: str = field(default_factory=lambda: _env("GEMINI_URL"))
+    gemini_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+    okey_url: str = field(default_factory=lambda: _env("OKEY_URL"))
+    okey_model: str = field(default_factory=lambda: _env("OKEY_MODEL", "julian-origin"))      # its only model, and the cheapest of all
+    groq_url: str = field(default_factory=lambda: _env("GROQ_URL"))
+    groq_model: str = field(default_factory=lambda: _env("GROQ_MODEL", "openai/gpt-oss-120b"))
     claude_url: str = field(default_factory=lambda: _env("CLAUDE_URL"))
     claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-opus-5-6"))
 

@@ -22,7 +22,7 @@ from .services import Mailroom, ServiceError
 
 
 class Allowance:
-    """Claude for guests, with a daily limit. Out of allowance looks like AI being unavailable."""
+    """The AIs for guests, with a daily limit. Out of allowance looks like AI being unavailable."""
 
     def __init__(self, ai, may):
         self.ai, self.may = ai, may
@@ -44,7 +44,7 @@ class Allowance:
         return self.ai.read_receipts(emails)
 
     def agrees_cancelled(self, text):
-        return self.may() and self.ai.agrees_cancelled(text)
+        return self.ai.agrees_cancelled(text) if self.may() else None
 
 
 class House:
@@ -86,7 +86,7 @@ class House:
             if person_id not in self.apps:
                 cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, chat_id=self._chat(person_id),
                               mode="practice" if self.guests_practice else "live",
-                              may_send=False, claude_url="", agentmail_url="", vapi_url="", box_url="")      # the owner's accounts are not for guests
+                              may_send=False, claude_url="", gemini_url="", okey_url="", groq_url="", agentmail_url="", vapi_url="", box_url="")      # the owner's accounts are not for guests
                 app = self.build(cfg, self.telegram, self.clock, home=self)
                 if self.mail and not self.guests_practice:
                     app.bot.services.mail = self.mail     # only to read replies: may_send is off

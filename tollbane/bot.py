@@ -379,6 +379,8 @@ class Bot:
 
     def draft(self, sub, action, route, to):
         """Writes the exact request and asks the lock for an approval. Nothing is sent."""
+        if route == "phone" and not self.cfg.practice and not to.startswith(tuple(self.cfg.call_countries.split())):
+            raise lock.Locked(f"Tollbane can only call numbers that start with {' or '.join(self.cfg.call_countries.split())} for now. Nobody was called.")
         store = billing.only(self.store, sub)
         if store:
             name = billing.STORES[store][0]

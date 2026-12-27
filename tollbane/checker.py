@@ -50,7 +50,10 @@ def _spoken(text):
     def join(m):
         return "".join(DIGITS[w] for w in re.findall(r"[a-z]+", m[0].lower()))
     word = "|".join(DIGITS)
-    return re.sub(rf"\b(?:{word})(?:[\s,.-]+(?:{word}))+\b", join, text, flags=re.I)
+    text = re.sub(rf"\b(?:{word})(?:[\s,.-]+(?:{word}))+\b", join, text, flags=re.I)
+    # "F G 4 8 2 1 3" -> "FG48213". An "I" or "a" that starts the next sentence is not part of it.
+    gap = r"(?!\.\s+(?:i|a)\s+[a-z']{2,})[\s,.-]+"
+    return re.sub(rf"\b[a-z0-9](?:{gap}[a-z0-9]\b)+(?:{gap}\d+\b)?", lambda m: re.sub(r"[\s,.-]", "", m[0]) if re.search(r"\d", m[0]) else m[0], text, flags=re.I)
 
 
 def find_reference(text):
@@ -138,8 +141,11 @@ def same_company(sender, contact):
 
 
 def _doubt(verdict, text, ai):
-    if verdict.status == CANCELLED and ai and not ai.agrees_cancelled(text):
-        return Verdict(NOT_PROVEN, "The words sound right, but a second look was not convinced.", verdict.reference)
+    if verdict.status == CANCELLED and ai:
+        agrees = ai.agrees_cancelled(text)
+        if not agrees:
+            return Verdict(NOT_PROVEN, "The words sound right, but the second check isn't available right now, so this isn't called proof." if agrees is None
+                           else "The words sound right, but a second look was not convinced.", verdict.reference)
     return verdict
 
 

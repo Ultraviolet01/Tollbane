@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+from types import SimpleNamespace
 
 import pytest
 
@@ -1183,3 +1184,30 @@ def test_a_gmail_added_as_a_scan_ends_is_read_soon(house, google):
     assert app.store.one("SELECT company FROM subscriptions")["company"] == "Figma"
     house.tick()
     assert not app.bot.scanner.busy
+
+
+def test_when_the_ai_account_is_empty_it_says_so(house, google, monkeypatch):
+    def empty(self, emails):
+        raise AIError("paused: the AI account is out of credit")
+    monkeypatch.setattr(Reader, "read_receipts", empty)
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 2)
+    b = with_google(house)
+    finish_scan(house, me(house))
+    assert "AI is paused" in b.get("/scan").text and "allowance" not in b.text
+
+
+def test_all_readers_pause_when_google_says_slow_down(monkeypatch):
+    monkeypatch.setattr(gmail, "WAITS", (0.3,))
+    box = gmail.Gmail(SimpleNamespace(google=None, cfg=None, store=None), "ada@gmail.com")
+    asked, start = [], time.monotonic()
+
+    def read(i):
+        asked.append((i, time.monotonic() - start))
+        if i == "a" and len(asked) == 1:
+            raise ServiceError("slow", code=403, slow=True)
+        time.sleep(.02)
+        return {"id": i}
+    box.read = read
+    monkeypatch.setattr(gmail, "PACE", 0.05)
+    assert [m["id"] for m in box.read_many("abcdef")] == list("abcdef")
+    assert [i for i, at in asked if .1 < at < .29] == []

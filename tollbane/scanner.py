@@ -84,7 +84,8 @@ class Scanner:
                 self._scan()
         except (ServiceError, AIError) as err:
             self.store.log("Gmail scan stopped", "error", str(err))
-            self._put(state="failed", note=str(err) if isinstance(err, ServiceError) else "Tollbane has used its AI allowance for today. Please try again tomorrow."
+            self._put(state="failed", note=str(err) if isinstance(err, ServiceError) else "Tollbane’s AI is paused for the moment, so receipts can’t be read. Nothing is lost, and it tries again by itself every day."
+                      if "paused" in str(err) else "Tollbane has used its AI allowance for today. Please try again tomorrow."
                       if "limit" in str(err) else "The receipts couldn't be read. Please try again.")
         except Exception as err:                          # a strange email must not end in silence
             self.store.log("Gmail scan stopped", "error", type(err).__name__)

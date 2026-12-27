@@ -71,7 +71,7 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
 
 1. In Telegram, message **@BotFather**, send `/newbot`, and keep the token private.
 2. In the Fly.io dashboard, open **Sprites, Connectors** and add **Custom API** connectors for Telegram: `https://api.telegram.org/bot<token>` and, for file downloads, `https://api.telegram.org/file/bot<token>`. Give only this Sprite access.
-3. Optional connectors: Anthropic, AgentMail, Deepgram, Box, and Custom API for Vapi (`https://api.vapi.ai`).
+3. Optional connectors: Gemini, Custom API for OkeyMeta (`https://api.okeymeta.com.ng`) and Groq (`https://api.groq.com`), Anthropic, AgentMail, Deepgram, Box, and Custom API for Vapi (`https://api.vapi.ai`).
 4. Copy this folder to the Sprite, then:
 
        cp .env.example .env      # fill in the connector addresses
@@ -93,11 +93,11 @@ To run on your own computer instead: set the same values and use `python -m toll
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
 - It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
 - It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
-- To find subscriptions, the text of receipts is sent to Anthropic. Plain code then keeps only a price and company that are really in the email.
+- To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
-- To look up how to cancel, the company's name is sent to Anthropic, which searches the web.
-- A statement you send passes through Telegram. PDFs that need AI are also sent to Anthropic, with long card numbers hidden.
+- To look up how to cancel, the company's name is sent to Anthropic, which searches the web, or to one of the others if it is not available.
+- A statement you send passes through Telegram. PDFs that need AI are also sent to an AI, with long card numbers hidden.
 
 ## Tests
 

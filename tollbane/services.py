@@ -22,7 +22,7 @@ class ServiceError(Exception):
 
 
 def call(service, method, url, body=None, headers=None, data=None, timeout=30, raw=False):
-    headers = dict(headers or {})
+    headers = {"User-Agent": "Tollbane/1.0", **(headers or {})}      # some services refuse Python's own name
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -207,8 +207,8 @@ Your only job is to cancel their subscription.
 class Vapi:
     NOBODY = ("no-answer", "did-not-answer", "busy", "voicemail", "failed-to-connect")
 
-    def __init__(self, url, phone_id, seconds):
-        self.url, self.phone_id, self.seconds = url.rstrip("/"), phone_id, seconds
+    def __init__(self, url, phone_id, seconds, model="claude-haiku-5-5"):
+        self.url, self.phone_id, self.seconds, self.model = url.rstrip("/"), phone_id, seconds, model
 
     def start(self, number, payload):
         account = f" Account number: {payload['account']}." if payload.get("account") else ""
@@ -218,7 +218,7 @@ class Vapi:
             "assistant": {
                 "firstMessage": f"Hello, I'm an AI assistant calling for {payload['name']}. This call is recorded. "
                                 "I'd like to cancel their subscription, please.",
-                "model": {"provider": "anthropic", "model": "claude-opus-5-6",
+                "model": {"provider": "anthropic", "model": self.model,
                           "messages": [{"role": "system", "content": prompt}], "tools": [{"type": "dtmf"}, {"type": "endCall"}]},
                 "maxDurationSeconds": self.seconds, "artifactPlan": {"recordingEnabled": True}}})
         return out["id"]
@@ -228,7 +228,8 @@ class Vapi:
         artifact, reason = c.get("artifact") or {}, c.get("endedReason") or ""
         return {"ended": c.get("status") == "ended", "reason": reason,
                 "reached": not any(w in reason for w in self.NOBODY),
-                "transcript": artifact.get("transcript") or "", "recording": artifact.get("recordingUrl") or "",
+                "transcript": artifact.get("transcript") or "", # Only the company's side if we can get it, so our own voice can never count as their answer.
+                "recording": next((artifact[k] for k in ("presignedCustomerUrl", "presignedMonoUrl", "recordingUrl") if artifact.get(k)), ""),
                 "control": (c.get("monitor") or {}).get("controlUrl") or ""}
 
     def stop(self, call_id):
@@ -350,5 +351,5 @@ class Services:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()
         else:
             self.mail = AgentMail(cfg.agentmail_url, cfg.agentmail_inbox) if cfg.agentmail_url and cfg.agentmail_inbox else None
-            self.phone = Vapi(cfg.vapi_url, cfg.vapi_phone_id, cfg.max_call_seconds) if cfg.vapi_url and cfg.vapi_phone_id else None
+            self.phone = Vapi(cfg.vapi_url, cfg.vapi_phone_id, cfg.max_call_seconds, cfg.claude_model) if cfg.vapi_url and cfg.vapi_phone_id else None
             self.ears = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None

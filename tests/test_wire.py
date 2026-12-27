@@ -38,7 +38,7 @@ def world(tmp_path, clock):
             elif p == "/vapi/call":
                 out = {"id": "c1"}
             elif p == "/vapi/call/c1":
-                out = {"status": "ended", "endedReason": "customer-ended-call", "artifact": {"transcript": "AI: hi\nUser: " + SAID, "recordingUrl": "http://rec"}}
+                out = {"status": "ended", "endedReason": "customer-ended-call", "artifact": {"transcript": "AI: hi\nUser: " + SAID, "recordingUrl": "http://private", "presignedCustomerUrl": "http://rec"}}
             elif p.startswith("/dg/v1/listen"):
                 out = {"results": {"channels": [{"alternatives": [{"transcript": "hi " + SAID}]}]}}
             elif p == "/box/2.0/folders":
@@ -199,7 +199,7 @@ def test_claude_request_and_answers(tmp_path):
     path, body = asked[0]
     assert path.startswith("/v1/messages") and body["output_config"]["format"]["type"] == "json_schema" and body["fallbacks"] == "default"
     plan["stop"] = "refusal"
-    assert c.agrees_cancelled("cancelled") is False
+    assert c.agrees_cancelled("cancelled") is None            # nobody could look
     with pytest.raises(AIError):
         c.extract_charges("x")
     web.shutdown()
@@ -210,3 +210,17 @@ def test_a_voice_note_reaches_deepgram_as_sound(world):
     assert Deepgram(world.cfg.deepgram_url).hear(b"OggS", "audio/ogg", ["Eleven Labs"]).startswith("hi ")
     method, path, body = world.seen[-1]
     assert body == b"OggS" and "keyterm=Eleven+Labs" in path and "mip_opt_out=true" in path
+
+
+def test_calls_use_a_name_vapi_accepts_and_only_ring_where_they_can(world):
+    from tollbane.lock import Locked
+    from tollbane.services import Vapi
+    v = Vapi(world.cfg.vapi_url, "p1", 60, "claude-haiku-5-5")
+    v.start("+15555550100", {"company": "Fitgym", "name": "Ada", "email": "a@b.co"})
+    assert json.loads(world.seen[-1][2])["assistant"]["model"]["model"] == "claude-haiku-5-5"
+    assert v.status("c1")["recording"] == "http://rec"
+    world.file()
+    world.type("/account")
+    world.type("Ada Obi, ada@example.com")
+    with pytest.raises(Locked, match="start with \\+1"):
+        world.bot.draft(world.store.sub(1), "cancel", "phone", "+2348012345678")

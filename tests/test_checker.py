@@ -90,3 +90,34 @@ def test_ai_can_only_lower_a_verdict():
     yes, vague = "Your membership has been cancelled.", "You're all set!"
     assert judge_email(yes, "a@g.com", "b@g.com", AI(False)).status == NOT_PROVEN
     assert judge_email(vague, "a@g.com", "b@g.com", AI(True)).status == NOT_PROVEN
+
+
+def test_a_reference_that_is_spelled_out():
+    from tollbane.checker import find_reference
+    for text, want in (("Your reference number is f g 4 8 2 1 3.", "FG48213"), ("Your reference number is F, G, four, eight, two, one, three.", "FG48213"), ("Reference F. G. 4 8 2 1 3. I will email you.", "FG48213"),
+                       ("The reference is F G 48213. A copy is on its way.", "FG48213"), ("Your reference number is 4 8 2 1 3", "48213"), ("My reference is a b c", ""), ("Case 1 2", "")):
+        assert find_reference(text) == want, text
+
+
+def test_a_real_rehearsal_call():
+    """What two real voice assistants said to each other, and what a second listener heard of the company's side."""
+    from tollbane.checker import CANCELLED, NOT_PROVEN, judge_call
+    talk = ("AI: Hello. I'm an AI assistant calling for Ada Obi. This call is recorded. I'd like to cancel their subscription, please.\n"
+            "User: I can help with that. Before we proceed, I'd like to offer you an alternative. We can pause your membership for 3 months instead. There would be no charges during the pause. Would you like to do that instead?\n"
+            "AI: I can't accept that. I'll check with the customer. The account email is Ada at example dot com. Can you please cancel it?\n"
+            "User: Okay. Your membership has been canceled. Your reference number is f g 4 8 2 1 3.\n"
+            "AI: Thank you. Let me confirm the reference number. F g 4 8 2 1 3. Could you also please say clearly that the subscription is canceled?\nUser: Yes. Goodbye.")
+    heard = "I can help with that. We can pause your membership for three months instead. Okay. Your membership has been canceled. Your reference number is FG48213. Yes. Goodbye."
+    v = judge_call(talk, heard)
+    assert v.status == CANCELLED and v.reference == "FG48213"
+    assert judge_call(talk, heard.replace("48213", "48219")).status == NOT_PROVEN and judge_call(talk, None).status == NOT_PROVEN
+
+
+def test_no_second_look_is_not_proof_and_says_why():
+    from tollbane.checker import NOT_PROVEN, judge_email
+
+    class Away:
+        def agrees_cancelled(self, text):
+            return None
+    v = judge_email("Your membership has been cancelled. Your reference is FG48213.", "a@fitgym.com", "help@fitgym.com", Away())
+    assert v.status == NOT_PROVEN and "isn't available right now" in v.reason

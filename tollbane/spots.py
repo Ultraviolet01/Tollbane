@@ -140,15 +140,24 @@ def subscription(store, row, currency):
 
 # checking the email ----------------------------------------------------------------------------------
 
+INVITED = r"\b(?:start|try|claim|get|activate|begin)\b[^.\n]{0,40}\b(?:free|trial)\b"
+HAS_IT = (r"\btrial\b[^.\n]{0,50}\b(?:has (?:started|begun|been)|started|is (?:active|ending|about)|ends?|ending|expires?|expiring|will (?:end|expire|convert|renew)|is over)\b"
+          r"|\b(?:welcome|started|activated|enjoy|remaining|left|signed up|joined|thanks for)\b[^.\n]{0,50}\btrial\b")
+
+
 def says(kind, text):
+    if kind == "trial" and re.search(INVITED, text, re.I) and not re.search(HAS_IT, text, re.I):
+        return False                                      # an advert for a trial, not a trial
     return bool(re.search(PROOF[kind], text, re.I))
 
 
 def end_day(text, sent, day, in_days):
     """The end date, if the email shows it: as a date, or as a number of days."""
-    if day and sent <= day <= sent + timedelta(days=AHEAD) and _shows_day(text, day):
-        return day
-    if in_days or in_days == 0 and re.search(r"\btoday\b", text, re.I):
+    if day and sent <= day <= sent + timedelta(days=AHEAD):
+        if _shows_day(text, day):
+            return day
+        in_days = (day - sent).days if in_days < 0 else in_days                    # it did the sum itself, so check the sum
+    if in_days > 0 or in_days == 0 and re.search(r"\btoday\b", text, re.I):
         if in_days == 1 and re.search(r"\btomorrow\b", text, re.I) or in_days == 0:
             return sent + timedelta(days=in_days)
         for number, unit in re.findall(r"\b(\d{1,3}|[a-z]+)[\s-]+(?:free[\s-]+)?(hour|day|week|month|year)s?\b", text.lower()):

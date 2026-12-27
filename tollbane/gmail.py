@@ -21,8 +21,8 @@ from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
 SEND = "https://www.googleapis.com/auth/gmail.send"
-PACE = 0.25                                               # seconds between two emails. Google allows about 300 a minute for each person
-WAITS = (10, 20, 40)                                      # Google counts by the minute, so this is long enough
+PACE = 0.6                                                # seconds between two emails. Google allows about 110 a minute for each person
+WAITS = (20, 40, 60)                                      # Google counts by the minute, so this is long enough
 
 
 class Google:
@@ -136,7 +136,7 @@ class Gmail:
 
     def __init__(self, home, address):
         self.home, self.google, self.cfg, self.store, self.address = home, home.google, home.cfg, home.store, address
-        self.lock, self.access, self.until, self.looked = threading.Lock(), "", 0, 0
+        self.lock, self.access, self.until, self.looked, self.pause = threading.Lock(), "", 0, 0, 0
 
     def _headers(self):
         with self.lock:
@@ -166,6 +166,7 @@ class Gmail:
             except ServiceError as err:
                 if not err.slow:
                     raise
+                self.pause = max(self.pause, time.monotonic() + wait)      # nobody starts another email until then
                 time.sleep(wait)
         try:
             return ask()
@@ -199,7 +200,7 @@ class Gmail:
 
         def one(i):
             with gate:
-                time.sleep(PACE)
+                time.sleep(max(PACE, self.pause - time.monotonic()))
             try:
                 return self._patiently(partial(self.read, i))
             except ServiceError as err:
