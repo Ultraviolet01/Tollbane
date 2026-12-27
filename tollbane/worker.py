@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from . import asks, checker, evidence, lock, spots
+from . import asks, checker, evidence, lock, phone, spots
 from .db import iso
 from .leaks import GRACE
 from .services import ServiceError
@@ -51,8 +51,11 @@ class Worker:
     def _guard(self, step, job):
         try:
             step(job)
+            self.down.discard(job["id"])
         except ServiceError as e:
-            self.store.log("service problem", "error", str(e), job["sub_id"], job["id"])
+            if job["id"] not in self.down:                # say it once, not every few seconds
+                self.store.log("service problem", "error", str(e), job["sub_id"], job["id"])
+            self.down.add(job["id"])
 
     def _set(self, job, status, **more):
         fields = {"status": status, **more}
@@ -159,46 +162,82 @@ class Worker:
     def _follow_call(self, job):
         s = self.services.phone.status(job["external_id"])
         if not s["ended"]:
+            begun = datetime.strptime(job["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            if self.store.clock() - begun > timedelta(seconds=self.cfg.max_call_seconds + 1200):
+                self._unknown(job, "The phone service never said how the call ended")
             return
-        self.store.log("call ended", s["reason"] or "ended", "", job["sub_id"], job["id"])
-        if not s["reached"]:
+        this, heard = job["external_id"], s["transcript"].strip()
+        # The words come first. Whatever happens after this line, what was said is in the database.
+        if heard:
+            self._once(job, "call-transcript", "Company phone line", f"call:{this}", s["transcript"], checker.Verdict("supporting", "Saved when the call ended."))
+        spent = ", ".join(x for x in (f"{s['seconds'] // 60} min {s['seconds'] % 60} s" if s.get("seconds") else "", f"${s['cost']:.2f}" if s.get("cost") else "") if x)
+        self.store.log("call ended", s["reason"] or "ended", spent, job["sub_id"], job["id"])
+        if s["kind"] == "never":
+            self._set(job, "failed", note=s["why"])
+            self._not_reached(job)
+            return self.ui.failed(job, f"{s['why']}. Nobody was called.")
+        if s["kind"] == "nobody":
             if job["attempts"] < self.cfg.max_call_attempts and not job["stop_requested"]:
-                self._set(job, "queued", run_after=iso(self.store.clock() + timedelta(hours=1)))
-                self.store.log("call retry planned", "ok", "Nobody answered. Trying again in an hour.", job["sub_id"], job["id"])
-                return self.ui.retrying(job)
+                at = phone.next_try(json.loads(self.store.one("SELECT payload FROM approvals WHERE id=?", job["approval_id"])["payload"])["to"], self.store.clock())
+                self._set(job, "queued", run_after=iso(at))
+                self.store.log("call retry planned", "ok", f"Nobody answered. Trying again at {at:%H:%M} UTC on {at.day} {at:%B}.", job["sub_id"], job["id"])
+                return self.ui.retrying(self.store.job(job["id"]))
             self._set(job, "failed", note="Nobody answered")
-            self._sub(job["sub_id"], status="active")
+            self._not_reached(job)
             self.store.log("call gave up", "failed", "Nobody answered", job["sub_id"], job["id"])
             return self.ui.failed(job, "Nobody answered.")
-        second = None
-        if s["recording"] and self.services.ears:
-            try:
-                second = self.services.ears.transcribe(s["recording"])
-                self.store.log("second transcript made", "ok", "", job["sub_id"], job["id"])
-            except ServiceError as e:
-                self.store.log("second transcript failed", "error", str(e), job["sub_id"], job["id"])
+        second = self._second_transcript(job, s["recording"])
         if s.get("whole"):
             self._keep_recording(job, s["whole"])
         verdict = checker.judge_call(s["transcript"], second, self.services.ai)
-        if second:
-            self.save_proof(job["sub_id"], job["id"], "phone", "second-transcript", "Second transcriber", second,
-                            checker.Verdict("supporting", "A separate transcript used to check the call."))
-        self.save_proof(job["sub_id"], job["id"], "phone", "call-transcript", "Company phone line", s["transcript"], verdict,
-                        external_id=f"call:{job['external_id']}")
-        self.look_for_asks(job["sub_id"], checker.company_side(s["transcript"]), verdict)
+        self.store.run("UPDATE proof SET verdict=?, reason=?, reference=? WHERE external_id=?", verdict.status, verdict.reason, verdict.reference, f"call:{this}")
+        self.look_for_asks(job["sub_id"], checker.company_side(s["transcript"]), verdict, last=True)
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
 
+    def _once(self, job, kind, source, external_id, text, verdict, **more):
+        """Saves something from a call, unless a restart in the middle means it is already there."""
+        if not self.store.one("SELECT 1 FROM proof WHERE external_id=?", external_id):
+            self.save_proof(job["sub_id"], job["id"], "phone", kind, source, text, verdict, external_id=external_id, **more)
+
+    def _not_reached(self, job):
+        """As if this call had never been. An email that is still waiting for its answer keeps waiting."""
+        before = self.store.one("SELECT route FROM jobs WHERE sub_id=? AND id!=? AND route IN ('email','gmail','own') AND status IN ('waiting','done','unknown') ORDER BY id DESC", job["sub_id"], job["id"])
+        if before:
+            return self._sub(job["sub_id"], status="waiting", route=before["route"])
+        self._sub(job["sub_id"], status="active", route=None, requested_at=None)
+
+    def _second_transcript(self, job, url):
+        """Written down again by another service, from the company's side alone."""
+        key = f"second:{job['external_id']}"
+        old = self.store.one("SELECT text FROM proof WHERE external_id=?", key)
+        if old:
+            return old["text"]
+        for last in (False, True):
+            if not url or not self.services.ears:
+                return None
+            try:
+                text = self.services.ears.transcribe(url)
+            except ServiceError as e:
+                if last:
+                    self.store.log("second transcript failed", "error", str(e), job["sub_id"], job["id"])
+                continue
+            self._once(job, "second-transcript", "Second transcriber", key, text, checker.Verdict("supporting", "A separate transcript used to check the call."))
+            self.store.log("second transcript made", "ok", "", job["sub_id"], job["id"])
+            return text
+
     def _keep_recording(self, job, url):
+        key = f"recording:{job['external_id']}"
+        if self.store.one("SELECT 1 FROM proof WHERE external_id=?", key):
+            return
         try:
             sound = self.services.phone.sound(url)
         except ServiceError as e:
             return self.store.log("recording not saved", "error", str(e), job["sub_id"], job["id"])
-        name = f"proof/call-{job['id']}-{job['attempts']}.wav"
+        name = f"proof/call-{job['id']}-{job['attempts']}.{'wav' if sound[:4] == b'RIFF' else 'mp3'}"
         (self.cfg.data_dir / "proof").mkdir(parents=True, exist_ok=True)
         (self.cfg.data_dir / name).write_bytes(sound)
-        self.save_proof(job["sub_id"], job["id"], "phone", "recording", "Both voices", None, checker.Verdict("supporting", "The recording of the call."),
-                        external_id=f"recording:{job['external_id']}", file=name, digest=hashlib.sha256(sound).hexdigest())
+        self._once(job, "recording", "Both voices", key, None, checker.Verdict("supporting", "The recording of the call."), file=name, digest=hashlib.sha256(sound).hexdigest())
 
     def _read_mail(self):
         # Companies often send "we got your email" first and the real answer later, so keep listening until it is proven.
@@ -301,12 +340,12 @@ class Worker:
         else:
             self.ui.pending(job, verdict)
 
-    def look_for_asks(self, sub_id, text, verdict):
+    def look_for_asks(self, sub_id, text, verdict, last=False):
         """Notes what the company wants from the person. Never changes the verdict."""
         proof = self.store.one("SELECT max(id) i FROM proof WHERE sub_id=?", sub_id)["i"]
         if verdict.status == checker.CANCELLED:
             return asks.close(self.store, sub_id)
-        asks.save(self.store, sub_id, proof, asks.find(text, self.services.ai))
+        asks.save(self.store, sub_id, proof, asks.find(text, self.services.ai, last))
 
     def save_proof(self, sub_id, job_id, route, kind, source, text, verdict, external_id=None, file=None, digest=None):
         digest = digest or hashlib.sha256((text or "").encode()).hexdigest()

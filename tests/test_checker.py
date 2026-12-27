@@ -127,3 +127,28 @@ def test_a_public_mail_address_must_match_whole():
     from tollbane.checker import same_company
     assert same_company("Gym <My.Gym@gmail.com>", "my.gym@gmail.com") and not same_company("Eve <eve@gmail.com>", "my.gym@gmail.com")
     assert same_company("Help <help@mail.fitgym.com>", "support@fitgym.com") and not same_company("Eve <eve@fitgym.com.evil.example>", "support@fitgym.com")
+
+
+R = " Your reference number is FG48213."
+
+
+@pytest.mark.parametrize("words, spoken, status", [
+    ("I can offer half price for six months. Okay. Your membership has been cancelled." + R, True, "cancelled"),
+    ("How about 50% off? Alright, I've cancelled it for you." + R, False, "cancelled"),
+    ("It's paused for now. Oh, you want it ended. Your membership has now been cancelled." + R, True, "cancelled"),
+    ("I can't cancel that without the member number. Thank you. Your membership has been cancelled." + R, True, "cancelled"),
+    ("We can't cancel that without the member number. Your membership has been cancelled." + R, False, "not_proven"),          # in an email nothing comes "later"
+    ("Your membership has been cancelled. Actually, I have only paused it." + R, True, "not_proven"),
+    ("Your membership has been cancelled. Would you take 50% off to come back?" + R, True, "not_proven"),
+    ("Your membership has been cancelled. Sorry, I can't cancel it today after all." + R, True, "not_proven"),
+    ("Your membership has been cancelled and ends in January 2027." + R, True, "cancelled"),
+    ("There is a cancellation fee of $50. Your membership has been cancelled." + R, True, "not_proven"),
+    ("I've switched you to our free plan. Your membership has been cancelled." + R, True, "not_proven"),
+    ("I can't cancel that by phone. Your previous membership was cancelled in 2024." + R, True, "not_proven"),
+    ("Your membership was cancelled in 2023." + R, True, "not_proven"),
+    ("Your old account has been cancelled." + R, True, "not_proven")])
+def test_what_comes_last_counts(words, spoken, status):
+    from tollbane.checker import judge_call, judge_text
+    assert judge_text(words, spoken).status == status, judge_text(words, spoken)
+    if spoken:
+        assert judge_call("AI: hi\nUser: " + words, words).status == status

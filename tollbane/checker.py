@@ -35,6 +35,9 @@ TRAPS = {
 }
 REF = re.compile(r"\b(?:reference|ref|confirmation|cancel+ation|case|ticket|request)\b"
                  r"(?:\s*(?:number|no\.?|code|id|#))?\s*(?:is|:|#|-|=)*\s*#?\s*([A-Z0-9][A-Z0-9-]{3,24})", re.I)
+# Said and refused before the yes, these no longer matter. A fee or another plan always does.
+PASSES = ("a pause instead of a cancellation", "a new offer")
+LONG_AGO = r"\b(?:previous(?:ly)?|former|earlier|other|old|last year|in 20\d\d)\b(?: \w+)? (?:membership|subscription|account|plan|request)|\b(?:cancel+ed|terminated) (?:back )?in (?:\w+ )?20\d\d\b"
 DIGITS = {w: str(i) for i, w in enumerate("zero one two three four five six seven eight nine".split())} | {"oh": "0"}
 
 
@@ -73,18 +76,24 @@ def _sentences(text):
 def _clear_yes(s):
     """The words in this sentence that plainly say it is cancelled, if any."""
     m = next((m for m in (re.search(p, s, re.I) for p in YES) if m), None)
-    if m and not re.search(NO, s, re.I) and not re.search(IF, s, re.I) and not re.search(IF_BEFORE, s[:m.start()], re.I):
+    if m and not re.search(LONG_AGO, s, re.I) and not re.search(NO, s, re.I) and not re.search(IF, s, re.I) and not re.search(IF_BEFORE, s[:m.start()], re.I):
         return m
 
 
-def judge_text(text):
-    """What do the company's own words say?"""
+def _traps(said):
+    """What else they brought up that still stands. An offer they made before they gave in does not."""
+    done = max((i for i, s in enumerate(said) if _clear_yes(s)), default=-1)
+    return [name for name, pattern in TRAPS.items() if re.search(pattern, " ".join(said[done:] if name in PASSES and done >= 0 else said), re.I)]
+
+
+def judge_text(text, spoken=False):
+    """What do the company's own words say? On a call, where one thing follows another, a no before the yes is not the end."""
     said = _sentences(text)
-    yes, no = any(map(_clear_yes, said)), any(re.search(NO, s, re.I) for s in said)
+    done = [i for i, s in enumerate(said) if _clear_yes(s)]
+    yes, no = bool(done), any(re.search(NO, s, re.I) for s in (said[done[-1]:] if spoken and done else said))
     body = " ".join(said)
-    for name, pattern in TRAPS.items():
-        if re.search(pattern, body, re.I):
-            return Verdict(NOT_PROVEN, f"The company mentioned {name}. That needs your decision.", find_reference(body))
+    for name in _traps(said):
+        return Verdict(NOT_PROVEN, f"The company mentioned {name}. That needs your decision.", find_reference(body))
     ref = find_reference(body)
     if no:
         return Verdict(NOT_PROVEN, "The company said it has not cancelled, or gave a mixed answer.", ref)
@@ -113,7 +122,7 @@ def checklist(text, from_company=None):
     return ([(from_company, "Came from the company's own address")] if from_company is not None else []) + [
         (any(map(_clear_yes, said)) and not any(re.search(NO, s, re.I) for s in said), "Says clearly that it is cancelled"),
         (bool(find_reference(body)), "Gives a reference number"),
-        (not any(re.search(p, body, re.I) for p in TRAPS.values()), "No fee, pause or new offer")]
+        (not _traps(said), "No fee, pause or new offer")]
 
 
 def forwarded(text):
@@ -192,7 +201,7 @@ def judge_call(transcript, second=None, ai=None):
     words = company_side(transcript)
     if not words.strip():
         return Verdict(NOT_PROVEN, "Nobody from the company said anything I can use.")
-    v = judge_text(words)
+    v = judge_text(words, spoken=True)
     if v.status != CANCELLED:
         return v
     if not v.reference:

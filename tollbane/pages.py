@@ -358,8 +358,9 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
              + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
                       seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
-             + option("phone", "phone", "By phone", known.get("phone"), "It says it’s an AI and that the call is recorded", False)
-             + f'<li class="item">{tint("phone")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Call them yourself</h2><p>Tollbane shows you what to say</p><p class="s">From your own phone. It’s marked “Confirmed by you”</p></div>{link("Get ready", f"/sub/{i}/call", "white")}</li>'
+             + (f'''<li class="item">{tint("phone")}<form method="post" action="/sub/{i}/route" class="wrapf g12" style="flex:1 1 240px;align-items:center"><input type="hidden" name="token" value="{token}"><input type="hidden" name="route" value="phone"><div style="flex:1 1 220px;min-width:0"><h2 class="h3">Tollbane calls them</h2>
+<p class="any">{e(known.get("phone") or "Practice company")}</p><p class="s">It says it’s an AI and that the call is recorded</p><label class="field" style="padding-top:10px"><span class="s">Account or member number, if you have one</span><input name="account" maxlength="40" autocomplete="off"></label></div><button class="btn white">Choose</button></form></li>''' if "phone" in can and (known.get("phone") or practice) else "")
+             + f'<li class="item{" gold" if known.get("phone") and not known.get("email") else ""}">{tint("phone", bool(known.get("phone") and not known.get("email")))}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Call them yourself</h2><p>Tollbane shows you what to say</p><p class="s">From your own phone. It’s marked “Confirmed by you”</p></div>{link("Get ready", f"/sub/{i}/call", "" if known.get("phone") and not known.get("email") else "white")}</li>'
              + f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">I’ll do it myself</h2>'
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
              + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>' + after)
@@ -411,7 +412,7 @@ def own_email(sub, a, p, token):
 <p class="s" style="padding-top:10px">Step 2, after you press send</p>{press("I’ve sent it", f"/approve/{a['id']}", token, "white big full", "check", nonce=a["nonce"], answer="yes")}{press("Not now", f"/approve/{a['id']}", token, "text full", nonce=a["nonce"], answer="no")}</div></div>'''
 
 
-def approve(sub, a, payload, token, cfg, note=""):
+def approve(sub, a, payload, token, cfg, note="", awake=True):
     if payload["route"] == "own":
         return own_email(sub, a, payload, token)
     i, name, warn = sub["id"], e(sub["company"]), ""
@@ -426,7 +427,7 @@ def approve(sub, a, payload, token, cfg, note=""):
         covers = "This one email, once, exactly as you see it." + ("" if a["action"] == "answer" else " No fees, pauses or offers.")
     else:
         first, second, act = "Call", f"<em>{name}?</em>", "Approve the call"
-        what = f'''<div class="card"><dl class="mailto" style="margin:0"><dt>Call</dt><dd>{e(payload["to"])}</dd></dl><div class="letter" style="padding:24px 26px">It says it’s an AI and that the call is recorded. It gives your name and account email, and asks them to cancel.
+        what = f'''<div class="card"><dl class="mailto" style="margin:0"><dt>Call</dt><dd>{e(payload["to"])}</dd></dl><div class="letter" style="padding:24px 26px">It says it’s an AI and that the call is recorded. It gives your name and account email{f", and your account number {e(payload["account"])}" if payload.get("account") else ""}, and asks them to cancel.{"" if awake else " It’s outside office hours there now, so nobody may answer."}
 
 It hangs up after {cfg.max_call_seconds // 60} minutes. If nobody answers, it tries up to {cfg.max_call_attempts} times.</div></div>'''
         covers = "This one call, to this number. No fees, pauses or offers."

@@ -103,7 +103,7 @@ class Backup:
             app = self.house.app(person_id)
             at = app.cfg.data_dir.relative_to(self.base)
             files = {str(at / "tollbane.db"): copy_db(app.store.conn, app.store.lock)}
-            pictures = {str(at / "proof" / p.name): p.read_bytes() for p in (app.cfg.data_dir / "proof").glob("*") if p.is_file() and p.suffix != ".wav"}      # recordings are big, and already in the owner's Box
+            pictures = {str(at / "proof" / p.name): p.read_bytes() for p in (app.cfg.data_dir / "proof").glob("*") if p.is_file() and p.suffix not in (".wav", ".mp3")}      # recordings are big, and already in the owner's Box
             if sum(map(len, pictures.values())) < MOST:
                 files |= pictures
             done += self._send(self.name(person_id), files)

@@ -9,7 +9,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, reader, spots
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, phone, reader, spots
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -487,7 +487,7 @@ class Room:
             body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token), True
         elif sub["status"] == "waiting":
             later = job and job["status"] == "queued"
-            note = "Nobody answered, so Tollbane will call again within the hour." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
+            note = f"Nobody answered. Tollbane calls again at {job['run_after'][11:16]} UTC on {pages.day(job['run_after'])}." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
             inbox = self.cfg.agentmail_inbox if sub["route"] in ("own", "gmail") and self.bot.services.mail else ""
             body, watching = pages.waiting(sub, self.bot.company(sub), self.token, note, inbox, billing.STORES.get(billing.only(self.store, sub))), sub["route"] != "self"
         elif sub["status"] == "not_proven":
@@ -511,26 +511,27 @@ class Room:
             sent.add(j["id"])
             out.append({"at": j["started_at"], "kind": "sent", "who": {"gmail": "Sent from your Gmail", "own": "You sent"}.get(j["route"], "Tollbane sent"), **json.loads(j["payload"])})
         proof = self.store.all("SELECT * FROM proof WHERE sub_id=? ORDER BY id", sub["id"])
-        extra = {(p["job_id"], p["kind"]): p for p in proof}
+        extra = {p["external_id"]: p for p in proof if p["external_id"]}
         for p in proof:
             if p["kind"] in ("second-transcript", "recording") or p["kind"] == "sent-copy" and p["job_id"] in sent:
                 continue
-            out.append({**dict(p), "second": extra.get((p["job_id"], "second-transcript")), "recording": extra.get((p["job_id"], "recording"))} if p["kind"] == "call-transcript" else dict(p))
+            out.append({**dict(p), "second": extra.get("second:" + p["external_id"][5:]), "recording": extra.get("recording:" + p["external_id"][5:])} if p["kind"] == "call-transcript" else dict(p))
         return sorted(out, key=lambda x: x["at"])
 
     def recording(self, sub, proof_id):
         """The sound of a call. Phones ask for it in pieces."""
         row = self.store.one("SELECT file FROM proof WHERE id=? AND sub_id=? AND kind='recording'", proof_id, sub["id"])
         path = self.cfg.data_dir / row["file"] if row else None
+        kind = "audio/mpeg" if path and path.suffix == ".mp3" else "audio/wav"
         if not path or not path.is_file():
             return missing()
         sound, part = path.read_bytes(), re.fullmatch(r"bytes=(\d{0,12})-(\d{0,12})", self.headers.get("Range", ""))
         if not part or not any(part.groups()):
-            return Reply(sound, 200, "audio/wav", Accept_Ranges="bytes")
+            return Reply(sound, 200, kind, Accept_Ranges="bytes")
         first, last = (int(part[1]), min(int(part[2] or len(sound)), len(sound) - 1)) if part[1] else (max(0, len(sound) - int(part[2])), len(sound) - 1)
         if first > last:
-            return Reply(b"", 416, "audio/wav", Content_Range=f"bytes */{len(sound)}")
-        return Reply(sound[first:last + 1], 206, "audio/wav", Accept_Ranges="bytes", Content_Range=f"bytes {first}-{last}/{len(sound)}")
+            return Reply(b"", 416, kind, Content_Range=f"bytes */{len(sound)}")
+        return Reply(sound[first:last + 1], 206, kind, Accept_Ranges="bytes", Content_Range=f"bytes {first}-{last}/{len(sound)}")
 
     def _checks(self, proof):
         if proof["kind"] == "call-transcript":
@@ -588,12 +589,12 @@ class Room:
         body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address, **extra)
         return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
 
-    def _draft(self, sub, action, route, to):
+    def _draft(self, sub, action, route, to, account=""):
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
         if self._leaving(sub):
             return go(f"/sub/{sub['id']}")
-        a, _ = self.bot.draft(sub, action, route, to)
+        a, _ = self.bot.draft(sub, action, route, to, account=account)
         return go(f"/approve/{a['id']}")
 
     def route(self, sub):
@@ -608,7 +609,7 @@ class Room:
         to = known["email" if route in ("own", "gmail") else route] if known else None
         if not to and self.cfg.practice:
             to = self.bot.remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100")
-        return self._draft(sub, "cancel", route, to) if to else self.reach(sub, "Please add their contact first.", 400)
+        return self._draft(sub, "cancel", route, to, self.form.get("account", "")) if to else self.reach(sub, "Please add their contact first.", 400)
 
     def contact(self, sub):
         text = self.form.get("contact", "").strip()
@@ -695,7 +696,7 @@ class Room:
         sub, payload = self.store.sub(a["sub_id"]), json.loads(a["payload"])
         if a["status"] != "pending" or a["expires_at"] <= self.store.now() or payload["route"] == "pack":
             return go(f"/sub/{a['sub_id']}" if a["status"] != "pending" else f"/sub/{a['sub_id']}/reach")
-        return self.inside("Approvals", "Your yes is needed", pages.approve(sub, a, payload, self.token, self.cfg, billing.warning(self.store, sub) if a["action"] == "cancel" else ""), 960)
+        return self.inside("Approvals", "Your yes is needed", pages.approve(sub, a, payload, self.token, self.cfg, billing.warning(self.store, sub) if a["action"] == "cancel" else "", payload["route"] != "phone" or self.cfg.practice or phone.is_open(payload["to"], self.store.clock())), 960)
 
     def decide(self, approval_id):
         a, nonce = self.store.one("SELECT * FROM approvals WHERE id=?", approval_id), self.form.get("nonce", "")

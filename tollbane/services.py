@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 from urllib.parse import quote, urlencode
 
+from . import checker, phone
+
 
 class ServiceError(Exception):
     """sent_maybe is True when the request may have gone through, so it must not be repeated blindly.
@@ -191,51 +193,36 @@ class PracticeMail:
         return self.store.one("SELECT text FROM practice_mail WHERE id=?", int(message_id.rsplit("-", 1)[1]))["text"]
 
 
-CALL_RULES = """You are an automated AI assistant phoning {company} for a customer, {name}.
-Your only job is to cancel their subscription.
-- Start by saying you are an AI assistant calling for {name}, and that this call is recorded.
-  If they object to the recording or to speaking with an AI, thank them and end the call.
-- Ask them to cancel the subscription. Account email: {email}.{account}
-- You cannot accept anything else. If they offer a pause, discount, free months, a different plan, or mention any fee,
-  say: "I can't accept that. I'll check with the customer." Then ask once more for the cancellation, and if they
-  still won't cancel, end the call.
-- If they ask for a password, security code, card number, date of birth or the account holder in person, say you
-  don't have it and will ask the customer, then end the call. Never guess an answer.
-- When they agree, ask them to say clearly that it is cancelled, and to give a reference number. Repeat the number back.
-- Do not say it is cancelled yourself unless they said it first."""
-
-
 class Vapi:
-    NOBODY = ("no-answer", "did-not-answer", "busy", "voicemail", "failed-to-connect")
-
     def __init__(self, url, phone_id, seconds, model="claude-haiku-5-5"):
         self.url, self.phone_id, self.seconds, self.model = url.rstrip("/"), phone_id, seconds, model
 
+    def assistant(self, payload):
+        """Who makes the call, and by which rules. Nothing here is written by AI."""
+        clean = lambda k: " ".join(str(payload.get(k) or "").split())
+        account = f", account or member number {clean('account')}" if clean("account") else ""
+        quiet = lambda after, times, action: {"on": "customer.speech.timeout", "options": {"timeoutSeconds": after, "triggerMaxCount": times, "triggerResetMode": "onUserSpeech"}, "do": [action]}
+        return {"firstMessage": phone.first_words(clean("name")),
+                "model": {"provider": "anthropic", "model": self.model, "tools": [{"type": "dtmf"}, {"type": "endCall"}],
+                          "messages": [{"role": "system", "content": phone.RULES.format(company=clean("company"), name=clean("name"), email=clean("email"), account=account)}]},
+                "voicemailDetection": {"provider": "vapi", "backoffPlan": {"startAtSeconds": 2, "frequencySeconds": 5, "maxRetries": 6}},      # with no message to leave, it hangs up
+                "hooks": [quiet(60, 3, {"type": "say", "exact": "I'm still here, thank you."}), quiet(240, 1, {"type": "tool", "tool": {"type": "endCall"}})],      # on hold, but not for ever
+                "maxDurationSeconds": self.seconds, "artifactPlan": {"recordingEnabled": True, "recordingFormat": "mp3"}}
+
     def start(self, number, payload):
-        account = f" Account number: {payload['account']}." if payload.get("account") else ""
-        prompt = CALL_RULES.format(company=payload["company"], name=payload["name"], email=payload["email"], account=account)
-        out = call("Vapi", "POST", f"{self.url}/call", {
-            "phoneNumberId": self.phone_id, "customer": {"number": number},
-            "assistant": {
-                "firstMessage": f"Hello, I'm an AI assistant calling for {payload['name']}. This call is recorded. "
-                                "I'd like to cancel their subscription, please.",
-                "model": {"provider": "anthropic", "model": self.model,
-                          "messages": [{"role": "system", "content": prompt}], "tools": [{"type": "dtmf"}, {"type": "endCall"}]},
-                "maxDurationSeconds": self.seconds, "artifactPlan": {"recordingEnabled": True}}})
-        return out["id"]
+        return call("Vapi", "POST", f"{self.url}/call", {"phoneNumberId": self.phone_id, "customer": {"number": number}, "assistant": self.assistant(payload)})["id"]
 
     def status(self, call_id):
         c = call("Vapi", "GET", f"{self.url}/call/{quote(call_id, safe='')}")
         artifact, reason = c.get("artifact") or {}, c.get("endedReason") or ""
-        reached = not any(w in reason for w in self.NOBODY)
+        text = artifact.get("transcript") or ""
+        kind, why = phone.ending(reason, bool(checker.company_side(text).strip()))
         late = datetime.now(timezone.utc) - timedelta(seconds=90)      # the words and the recording can take a moment
-        early = reached and bool(c.get("endedAt")) and c["endedAt"] > late.isoformat() and not (artifact.get("transcript") and artifact.get("presignedMonoUrl"))
-        return {"ended": c.get("status") == "ended" and not early, "reason": reason,
+        early = kind == "talked" and bool(c.get("endedAt")) and c["endedAt"] > late.isoformat() and not (text and artifact.get("presignedMonoUrl"))
+        return {"ended": c.get("status") in ("ended", "not-found") and not early, "reason": reason, "kind": kind, "why": why, "transcript": text,
                 "whole": artifact.get("presignedMonoUrl") or "",         # both voices, to keep
-                "reached": reached,
-                "transcript": artifact.get("transcript") or "", # Only the company's side if we can get it, so our own voice can never count as their answer.
-                "recording": next((artifact[k] for k in ("presignedCustomerUrl", "presignedMonoUrl", "recordingUrl") if artifact.get(k)), ""),
-                "control": (c.get("monitor") or {}).get("controlUrl") or ""}
+                "recording": artifact.get("presignedCustomerUrl") or "",  # only the company's side, so our own voice can never count as their answer
+                "seconds": phone.seconds(c), "cost": c.get("cost") or 0, "control": (c.get("monitor") or {}).get("controlUrl") or ""}
 
     def sound(self, url):
         """The recording itself. The link stops working after a while."""
@@ -257,8 +244,7 @@ class PracticeCall:
         return "practice-" + secrets.token_hex(4)
 
     def status(self, call_id):
-        return {"ended": True, "reason": "customer-ended-call", "reached": True, "transcript": self.WORDS,
-                "recording": "practice", "control": ""}
+        return {"ended": True, "reason": "customer-ended-call", "kind": "talked", "transcript": self.WORDS, "recording": "practice", "control": ""}
 
     def stop(self, call_id):
         pass

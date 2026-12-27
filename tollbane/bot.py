@@ -4,10 +4,10 @@ import json
 import re
 import secrets
 import shutil
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape as e
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, reader, spots, voice
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, spots, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -384,10 +384,13 @@ class Bot:
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
-    def draft(self, sub, action, route, to, reply=None):
+    def draft(self, sub, action, route, to, reply=None, account=""):
         """Writes the exact request and asks the lock for an approval. Nothing is sent."""
-        if route == "phone" and not self.cfg.practice and not to.startswith(tuple(self.cfg.call_countries.split())):
-            raise lock.Locked(f"Tollbane can only call numbers that start with {' or '.join(self.cfg.call_countries.split())} for now. Nobody was called.")
+        if route == "phone":
+            why = "" if self.cfg.practice else phone.problem(to, self.cfg.call_countries.split())
+            account = " ".join(account.split())
+            if why or len(account) > 40 or asks.unsafe(account):
+                raise lock.Locked(why or "That doesn't look like an account or member number. Nobody was called.")
         store = billing.only(self.store, sub)
         if store:
             name = billing.STORES[store][0]
@@ -395,9 +398,9 @@ class Bot:
         who = self.store.get("profile")
         box, sender = billing.box(self.store, sub), next(iter(self.senders(sub)), "")
         # Their own details come first, unless it was found in another of their Gmails: then that one is on the account.
-        account = box if box and (len(self.gmails) > 1 and who["email"].lower() in self.gmails or box != (self.gmails or [box])[0]) else who["email"]
+        number, account = account, box if box and (len(self.gmails) > 1 and who["email"].lower() in self.gmails or box != (self.gmails or [box])[0]) else who["email"]
         payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": account,
-                   "cents": sub["cents"], "currency": sub["currency"]}
+                   "cents": sub["cents"], "currency": sub["currency"], **({"account": number} if route == "phone" and number else {})}
         if route in ("email", "own", "gmail"):
             tag = "TB-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
             # With Gmail connected the reply is easy to find. Without it, a copy to Tollbane's own inbox is.
@@ -442,6 +445,7 @@ class Bot:
             card = f"{sender}<b>To:</b> {e(to)}{cc}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>{other_address(payload)}"
         else:
             card = (f"<b>Call:</b> {e(to)}\nI'll say I'm an AI and that the call is recorded, give your name and account email, and ask to cancel. "
+                    + ("" if self.cfg.practice or phone.is_open(to, self.store.clock()) else "It's outside office hours there, so nobody may answer. ") +
                     f"I'll hang up after {self.cfg.max_call_seconds // 60} minutes. If nobody answers I'll try up to {self.cfg.max_call_attempts} times.")
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
@@ -820,14 +824,16 @@ class Bot:
         self._edit(job["message_id"], text, rows) if job["message_id"] else self.say(text, rows)
 
     def failed(self, job, why):
-        self.say(f"⚠️ <b>{self._name(job)}</b>: that didn't work. {e(why)}\nNothing was cancelled.", [[b("Try another way", f"cancel:{job['sub_id']}")]])
+        self.say(f"⚠️ <b>{self._name(job)}</b>: that didn't work. {e(why)}\nNothing was cancelled.",
+                 ([[b("📞 I'll call them, show me what to say", f"ring:{job['sub_id']}")]] if job["route"] == "phone" else []) + [[b("Try another way", f"cancel:{job['sub_id']}")]])
 
     def unknown(self, job, why):
         self.say(f"❓ <b>{self._name(job)}</b>: {e(why)}. It may or may not have gone out, so I won't repeat it on my own.\n"
                  "If you hear from them, paste it here.", [[b("Paste their reply", f"paste:{job['sub_id']}")], [b("Ask me to try again", f"cancel:{job['sub_id']}")]])
 
     def retrying(self, job):
-        self.say(f"📵 Nobody answered at <b>{self._name(job)}</b>. I'll try again in an hour.", [[b("🛑 Stop", f"stop:{job['id']}")]])
+        at = datetime.strptime(job["run_after"], "%Y-%m-%dT%H:%M:%SZ")
+        self.say(f"📵 Nobody answered at <b>{self._name(job)}</b>. I'll try again at {at:%H:%M} UTC on {at.day} {at:%B}.", [[b("🛑 Stop", f"stop:{job['id']}")]])
 
     def stranger(self, job, sender):
         self.say(f"🕵️ Someone at {e(sender)} replied about <b>{self._name(job)}</b>, but that isn't the company's address. I saved it and I'm not counting it.")

@@ -62,7 +62,7 @@ class Config:
 
     stop_window: int = 15          # seconds to press Stop before an email leaves
     approval_hours: int = 24       # an unused approval request dies after this
-    max_call_seconds: int = 300
+    max_call_seconds: int = field(default_factory=lambda: 60 * min(15, max(1, int(_env("TOLLBANE_CALL_MINUTES", "5") or 5))))
     max_call_attempts: int = 3     # first try plus two retries
     nudge_days: int = 3
 

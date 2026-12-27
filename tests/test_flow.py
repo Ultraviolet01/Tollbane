@@ -141,7 +141,7 @@ class Phone:
         return f"c{self.calls}"
 
     def status(self, _):
-        return {"ended": self.ended, "reason": "", "reached": self.reached, "transcript": "User: hello?", "recording": "", "control": "x"}
+        return {"ended": self.ended, "reason": "", "kind": "talked" if self.reached else "nobody", "transcript": "User: hello?", "recording": "", "control": "x"}
 
     def stop(self, _):
         self.stopped += 1
@@ -151,7 +151,7 @@ def test_nobody_answers_three_tries_then_stop(ready):
     phone = ready.worker.services.phone = Phone(reached=False)
     cancel(ready, route="Phone")
     ready.press("Approve")
-    for _ in range(12):
+    for _ in range(80):                                   # it is Sunday, and the next tries wait for office hours
         ready.later(minutes=61)
     assert phone.calls == 3 and "Nobody answered" in ready.said() and sub(ready)["status"] == "active"
 

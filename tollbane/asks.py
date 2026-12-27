@@ -21,7 +21,7 @@ FIND = {                                                  # the first that fits 
               r"|\b(?:can't|cannot|not able to|unable to|don't) (?:discuss|share|deal|speak|talk|accept|process)[^.?!]{0,60}\b(?:third part|anyone (?:else|other)|someone else|assistant|a\.?i\.?\b|bot|on (?:your|their|behalf))"),
     "page": (r"\b(?:please |need to |must |have to |can only |should |you'll |you can |simply |just )(?:be )?(?:log(?:ging)? ?in(?:to)?|sign(?:ing)? in(?:to)?|go(?:ing)? to|visit|use|us(?:e|ing)|fill(?:ing)? (?:in|out)|complet(?:e|ing)|submit(?:ting)?|click(?:ing)?|follow(?:ing)?|cancel(?:l?ed)?|done|manag(?:e|ed))\b"
              r"[^.?!]{0,90}\b(?:website|web page|portal|online|form|link|app|account (?:settings|page)|settings|dashboard|app store|google play)\b"),
-    "details": rf"{WANTS}[^.?!]{{0,100}}\b{NOUNS}\b|\b{NOUNS}[^.?!]{{0,40}}\b(?:is |are )?(?:needed|required|missing)\b",
+    "details": rf"{WANTS}[^.?!]{{0,100}}\b{NOUNS}\b|\b{NOUNS}[^.?!]{{0,40}}\b(?:is |are )?(?:needed|required|missing)\b|\b{NOUNS}\b[^.?!]{{0,60}}\?$",
     "fee": checker.TRAPS["a fee"],
     "offer": "|".join(checker.TRAPS[k] for k in ("a pause instead of a cancellation", "a new offer", "a plan change")) + r"|\b(?:pause|freeze|keep) (?:your|it|the)\b[^.?!]{0,60}\binstead\b|\binstead of cancel",
     "refused": checker.NO,
@@ -49,10 +49,10 @@ def _flat(text):
     return re.sub(r"\s+", " ", text.replace("’", "'")).strip().lower()
 
 
-def find(text, ai=None):
-    """[(kind, their words)], at most one of each kind."""
+def find(text, ai=None, last=False):
+    """[(kind, their words)], at most one of each kind: the first, or the last on a call, where the earlier ones were answered."""
     out, said = {}, checker._sentences(text)
-    for s in said:
+    for s in reversed(said) if last else said:
         if re.search(FOOTER, s, re.I):
             continue
         kind = next((k for k, pattern in FIND.items() if re.search(pattern, s, re.I)), None)

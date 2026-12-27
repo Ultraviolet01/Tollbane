@@ -21,7 +21,7 @@ class Phone:
         return "c1"
 
     def status(self, _):
-        return {"ended": True, "reason": "customer-ended-call", "reached": True, "transcript": self.transcript, "recording": "http://theirs", "whole": "http://both", "control": ""}
+        return {"ended": True, "reason": "customer-ended-call", "kind": "talked", "transcript": self.transcript, "recording": "http://theirs", "whole": "http://both", "control": ""}
 
     def sound(self, url):
         assert url == "http://both"
