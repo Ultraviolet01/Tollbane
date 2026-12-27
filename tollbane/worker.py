@@ -32,7 +32,8 @@ class Worker:
             self.store.log("reminder sent", "ok", r["text"], r["sub_id"])
 
     def busy(self):
-        return bool(self.store.one("SELECT 1 FROM jobs WHERE status IN ('queued','sending','calling')"))
+        soon = iso(self.store.clock() + timedelta(minutes=2))   # a retry in an hour is no reason to stay awake
+        return bool(self.store.one("SELECT 1 FROM jobs WHERE status IN ('sending','calling') OR (status='queued' AND run_after<=?)", soon))
 
     def _guard(self, step, job):
         try:

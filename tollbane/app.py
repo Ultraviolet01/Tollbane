@@ -42,6 +42,7 @@ class Tollbane:
         self.bot = Bot(self.store, cfg, self.telegram, services)
         self.worker = self.bot.worker = Worker(self.store, cfg, services, self.bot)
         self.turn = threading.Lock()                     # one thing at a time
+        self.held = threading.Event()                    # set once our own open request has arrived
 
     def handle(self, update):
         with self.turn:
@@ -59,11 +60,21 @@ class Tollbane:
             print(f"{what} crashed: {type(err).__name__}: {err}", file=sys.stderr)
             self.bot.say("⚠️ Something went wrong on my side. I saved the details, and I won't repeat anything on my own.")
 
+    def hold(self, seconds=60):
+        """Returns when no job is running, or when the time is up."""
+        self.held.set()
+        end = time.time() + seconds
+        while time.time() < end:
+            with self.turn:
+                if not self.worker.busy():
+                    return
+            time.sleep(1)
+
     def ticker(self):
         while True:
             self.tick()
             if self.worker.busy():
-                keep_awake()
+                keep_awake(self)
             time.sleep(3)
 
     def start(self):
@@ -76,13 +87,33 @@ class Tollbane:
 _awake_until = 0
 
 
-def keep_awake():
+def keep_awake(app):
     """A Sprite sleeps when idle; ask it to stay up while an approved job is running."""
     global _awake_until
     if time.time() < _awake_until or not shutil.which("sprite-env"):
         return
-    _awake_until = time.time() + 240
-    subprocess.run(["sprite-env", "keep-awake", "--for", "5m"], capture_output=True, timeout=10)
+    _awake_until = time.time() + 40                      # renewed before the 60 second request below ends
+    if subprocess.run(["sprite-env", "keep-awake", "--for", "5m"], capture_output=True, timeout=10).returncode == 0:
+        _awake_until = time.time() + 240
+        return
+    # Older Sprites have no keep-awake, but they stay up while a request is open. So we open one to ourselves.
+    try:
+        address = json.loads(subprocess.run(["sprite-env", "info"], capture_output=True, timeout=10).stdout)["sprite_url"]
+    except (ValueError, KeyError):
+        return
+    app.held.clear()
+    threading.Thread(target=_hold, args=(address, app.cfg.webhook_secret), daemon=True).start()
+    app.held.wait(5)
+
+
+def _hold(address, secret):
+    global _awake_until
+    try:
+        call("Tollbane", "POST", address + "/hold", {}, {"X-Telegram-Bot-Api-Secret-Token": secret}, raw=True, timeout=300)
+    except ServiceError as err:
+        print("Could not stay awake:", err, file=sys.stderr)
+        return
+    _awake_until = 0                                     # the next job needs a new request
 
 
 def poll(app):
@@ -121,11 +152,15 @@ def server(app, port=8080):
             body = self.rfile.read(size)
             if self.path == "/tick":
                 app.tick()
+            elif self.path == "/hold":
+                app.hold()
             elif self.path == "/telegram":
                 try:
                     app.handle(json.loads(body))
                 except (ValueError, KeyError, TypeError):
                     return self._reply(400, "")
+                if app.worker.busy():                    # before we answer, or the Sprite may sleep first
+                    keep_awake(app)
             else:
                 return self._reply(404, "")
             self._reply(200)

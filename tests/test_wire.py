@@ -1,6 +1,7 @@
 """Real HTTP against local stand-ins, to check addresses and message shapes."""
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,6 +124,39 @@ def test_webhook_needs_the_secret(world):
         call("x", "POST", url + "/telegram", body, good, raw=True)
     assert len(world.seen) == 1
     call("x", "POST", url + "/tick", {}, good, raw=True)
+    web.shutdown()
+
+
+def test_stays_awake_while_a_job_runs_and_stop_still_works(world, clock, monkeypatch):
+    from types import SimpleNamespace
+    from tollbane import app as main
+    a = world
+    a.file()
+    a.type("/account")
+    a.type("Ada Obi, ada@example.com")
+    a.press("route:1:email")
+    a.type("support@fitgym.com")
+    a.approve()
+    web = server(a, 0)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{web.server_port}"
+    monkeypatch.setattr(main.shutil, "which", lambda _: "sprite-env")
+    monkeypatch.setattr(main.subprocess, "run", lambda cmd, **_: SimpleNamespace(       # an older Sprite: no keep-awake
+        returncode=int(cmd[1] == "keep-awake"), stdout=json.dumps({"sprite_url": url}).encode()))
+    monkeypatch.setattr(main, "_awake_until", 0)
+    with pytest.raises(ServiceError):
+        call("x", "POST", url + "/hold", {}, raw=True)    # needs the secret like everything else
+    assert not a.held.is_set()
+    assert a.worker.busy()
+    main.keep_awake(a)
+    assert a.held.is_set() and main._awake_until > 0
+    a.worker.stop(a.store.one("SELECT id FROM jobs ORDER BY id DESC")["id"])
+    assert not a.worker.busy()
+    for _ in range(50):
+        if main._awake_until == 0:
+            break
+        time.sleep(.1)
+    assert main._awake_until == 0                         # the open request ended with the job
     web.shutdown()
 
 
