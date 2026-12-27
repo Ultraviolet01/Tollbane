@@ -318,7 +318,7 @@ def test_billed_again_is_not_counted_as_saved_and_letter_skips_charges_in_transi
     cancel(ready, route="Website")
     ready.type("Your membership has been cancelled.")
     ready.type("/status")
-    assert "$486.66" in ready.last()
+    assert "$480.00" in ready.last()
     ready.clock.forward(days=40)
     ready.upload("j.csv", b"Date,Description,Amount\n2026-12-28,SQ *FITGYM 0423,-40.00\n2027-01-28,SQ *FITGYM 0423,-40.00\n")
     ready.type("/status")

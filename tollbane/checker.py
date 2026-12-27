@@ -67,16 +67,18 @@ def _sentences(text):
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", "\n".join(lines)) if s.strip()]
 
 
+def _clear_yes(s):
+    """The words in this sentence that plainly say it is cancelled, if any."""
+    m = next((m for m in (re.search(p, s, re.I) for p in YES) if m), None)
+    if m and not re.search(NO, s, re.I) and not re.search(IF, s, re.I) and not re.search(IF_BEFORE, s[:m.start()], re.I):
+        return m
+
+
 def judge_text(text):
     """What do the company's own words say?"""
-    yes = no = False
-    for s in _sentences(text):
-        clear = next((m for m in (re.search(p, s, re.I) for p in YES) if m), None)
-        if re.search(NO, s, re.I):
-            no = True
-        elif clear and not re.search(IF, s, re.I) and not re.search(IF_BEFORE, s[:clear.start()], re.I):
-            yes = True
-    body = " ".join(_sentences(text))
+    said = _sentences(text)
+    yes, no = any(map(_clear_yes, said)), any(re.search(NO, s, re.I) for s in said)
+    body = " ".join(said)
     for name, pattern in TRAPS.items():
         if re.search(pattern, body, re.I):
             return Verdict(NOT_PROVEN, f"The company mentioned {name}. That needs your decision.", find_reference(body))
@@ -88,6 +90,27 @@ def judge_text(text):
     if re.search(PENDING_WORDS, body, re.I):
         return Verdict(PENDING, "The company has the request but has not confirmed it yet.", ref)
     return Verdict(NOT_PROVEN, "The company never clearly said it is cancelled.", ref)
+
+
+def key_words(text, reference=""):
+    """(sentence, words to highlight) for the parts that matter. With no proof in it, the first sentences and no highlights."""
+    out = []
+    for s in _sentences(text):
+        yes = _clear_yes(s)
+        marks = ([yes[0]] if yes else []) + ([reference] if reference and reference in s.upper() else [])
+        if marks:
+            out.append((s, marks))
+    return out or [(s, []) for s in _sentences(text)[:3]]
+
+
+def checklist(text, from_company=None):
+    """The same rules as judge_text, one at a time, to show the owner what is missing."""
+    said = _sentences(text)
+    body = " ".join(said)
+    return ([(from_company, "Came from the company's own address")] if from_company is not None else []) + [
+        (any(map(_clear_yes, said)) and not any(re.search(NO, s, re.I) for s in said), "Says clearly that it is cancelled"),
+        (bool(find_reference(body)), "Gives a reference number"),
+        (not any(re.search(p, body, re.I) for p in TRAPS.values()), "No fee, pause or new offer")]
 
 
 def same_company(sender, contact):

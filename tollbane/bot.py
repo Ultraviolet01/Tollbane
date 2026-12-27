@@ -28,6 +28,7 @@ class Bot:
     def __init__(self, store, cfg, telegram, services):
         self.store, self.cfg, self.tg, self.services = store, cfg, telegram, services
         self.worker = None                                # set by app.py
+        self.forget = lambda: None                        # set by house.py: signs the owner out everywhere
 
     # sending ------------------------------------------------------------------
 
@@ -90,22 +91,27 @@ class Bot:
 
     # statements ---------------------------------------------------------------
 
+    def take_statement(self, name, data):
+        """Reads a statement and looks for leaks. Used by the chat and the website."""
+        st = reader.read_statement(name, data, self.cfg.currency, self.cfg.date_order, self.services.ai)
+        reader.save(self.store, st)
+        found = leaks.scan(self.store)
+        self.store.run("UPDATE reminders SET done=1 WHERE kind='statement' AND due<=?", st.end)
+        return st, found
+
     def _statement(self, message):
         doc = message["document"]
         if doc.get("file_size", 0) > 15_000_000:
             raise reader.StatementError("That file is over 15 MB. Please send one statement at a time.")
         self.say("🔎 Reading your statement…")
         data = self.tg.download(doc["file_id"])
-        st = reader.read_statement(doc.get("file_name", ""), data, self.cfg.currency, self.cfg.date_order, self.services.ai)
-        reader.save(self.store, st)
-        found = leaks.scan(self.store)
+        st, found = self.take_statement(doc.get("file_name", ""), data)
         try:
             self.tg.delete(self.cfg.owner_id, message["message_id"])
             self.store.log("statement removed from chat")
             gone = "I didn't keep the file, and I removed it from this chat."
         except ServiceError:
             gone = "I didn't keep the file. Please delete it from this chat too."
-        self.store.run("UPDATE reminders SET done=1 WHERE kind='statement' AND due<=?", st.end)
         notes = "".join(f"\n⚠️ {e(n)}" for n in st.notes)
         if st.skipped:
             notes += f"\n⚠️ I couldn't read {st.skipped} line(s), so I may have missed something there."
@@ -121,7 +127,7 @@ class Bot:
         groups = {}
         for f in found:
             groups.setdefault(f["sub_id"], []).append(f)
-        yearly = sum(s["cents"] * 365 // s["period_days"] for s in map(self.store.sub, groups) if s["status"] != "cancelled"
+        yearly = sum(leaks.yearly(s) for s in map(self.store.sub, groups) if s["status"] != "cancelled"
                      and s["currency"] == self.cfg.currency)
         if yearly:
             self.say(f"💸 <b>{len(groups)} to look at</b>, worth about {money(yearly, self.cfg.currency)} a year.")
@@ -160,10 +166,13 @@ class Bot:
         if sub and action:
             action(sub, *args[1:])
 
-    def _keep(self, sub):
+    def keep(self, sub):
         if sub["status"] in ("active", "unsure"):
             self.store.run("UPDATE subscriptions SET status='keep' WHERE id=?", sub["id"])
         self.store.log("choice", "keep", sub["company"], sub["id"])
+
+    def _keep(self, sub):
+        self.keep(sub)
         self.say(f"👍 Keeping <b>{e(sub['company'])}</b>. I'll still tell you if the price goes up.")
 
     def _unsure(self, sub):
@@ -180,7 +189,10 @@ class Bot:
         self.store.log("choice", "cancel", sub["company"], sub["id"])
         if not self.store.get("profile"):
             return self._ask("profile", sub["id"], "What name and email are on your accounts?\nFor example: <code>Ada Obi, ada@example.com</code>")
-        known = self._company(sub) or self._look_up(sub)
+        known = self.company(sub)
+        if not known and self.services.ai:
+            self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
+            known = self.look_up(sub)
         by_hand = [b("🌐 Website, app or I'll do it", f"self:{sub['id']}")]
         if not known:
             return self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?\n"
@@ -194,14 +206,13 @@ class Bot:
         self.say(f"Here's how to reach <b>{e(sub['company'])}</b>:\n" + "\n".join(lines),
                  ([routes] if routes else []) + [by_hand, [b("✏️ Use a different contact", f"other:{sub['id']}")]])
 
-    def _company(self, sub):
+    def company(self, sub):
         return self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
 
-    def _look_up(self, sub):
+    def look_up(self, sub):
         """Searches the company's own site. Only a suggestion: nothing is sent without the owner's yes."""
         if not self.services.ai:
             return None
-        self.say(f"🔎 Looking for how to cancel <b>{e(sub['company'])}</b>…")
         try:
             found = self.services.ai.find_contact(sub["company"])
         except AIError as err:
@@ -212,7 +223,7 @@ class Bot:
             return None
         self.store.run("INSERT INTO companies(company_key,email,phone,url,cancel_url,added_by) VALUES(?,?,?,?,?,'web')", sub["company_key"],
                        found.get("email"), found.get("phone"), found.get("page"), found.get("cancel_page"))
-        return self._company(sub)
+        return self.company(sub)
 
     def _other(self, sub):
         self._ask("contact_any", sub["id"], f"Send me the email address, or the phone number starting with + and the country code, "
@@ -221,21 +232,22 @@ class Bot:
     def _route(self, sub, route):
         if route not in ("email", "phone"):
             return
-        known = self._company(sub)
+        known = self.company(sub)
         if known and known[route]:
             return self._propose(sub, "cancel", route, known[route])
         if self.cfg.practice:
-            return self._propose(sub, "cancel", route, self._remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100"))
+            return self._propose(sub, "cancel", route, self.remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100"))
         self._ask(f"contact_{route}", sub["id"], f"Send me the {'email address' if route == 'email' else 'phone number, starting with + and the country code'} "
                   f"from {e(sub['company'])}'s official site.")
 
-    def _remember(self, sub, route, value):
+    def remember(self, sub, route, value):
         self.store.run(f"INSERT INTO companies(company_key,{route},added_by) VALUES(?,?,'owner') "
                        f"ON CONFLICT(company_key) DO UPDATE SET {route}=excluded.{route}, added_by='owner'", sub["company_key"], value)
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
-    def _propose(self, sub, action, route, to):
+    def draft(self, sub, action, route, to):
+        """Writes the exact request and asks the lock for an approval. Nothing is sent."""
         who = self.store.get("profile")
         payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": who["email"],
                    "cents": sub["cents"], "currency": sub["currency"]}
@@ -249,7 +261,10 @@ class Bot:
                 + f"Name: {who['name']}\nAccount email: {who['email']}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
                 "2. A reference number\n3. The date it ends\n\nI don't want a pause, a discount or a different plan. If there is a fee, "
                 "please tell me before doing anything.\n\nThis was sent by an automated assistant with my approval.\n\n" + who["name"])
-        a = lock.propose(self.store, self.cfg, sub["id"], action, payload)
+        return lock.propose(self.store, self.cfg, sub["id"], action, payload), payload
+
+    def _propose(self, sub, action, route, to):
+        a, payload = self.draft(sub, action, route, to)
         price = money(sub["cents"], sub["currency"])
         if route == "email":
             card = f"<b>To:</b> {e(to)}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>"
@@ -275,11 +290,11 @@ class Bot:
         self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
 
     def _follow(self, sub):
-        known = self._company(sub)
+        known = self.company(sub)
         if known and known["email"]:
             return self._propose(sub, "followup", "email", known["email"])
         if self.cfg.practice:
-            return self._propose(sub, "followup", "email", self._remember(sub, "email", "support@practice-company.example"))
+            return self._propose(sub, "followup", "email", self.remember(sub, "email", "support@practice-company.example"))
         self._ask("follow_email", sub["id"], f"Send me {e(sub['company'])}'s support email address, from its official site.")
 
     def _dispute(self, sub):
@@ -292,12 +307,15 @@ class Bot:
 
     # doing it yourself --------------------------------------------------------
 
-    def _by_hand(self, sub):
+    def by_hand(self, sub):
         self.store.run("UPDATE approvals SET status='replaced' WHERE sub_id=? AND status='pending'", sub["id"])
         self.store.run("UPDATE subscriptions SET status='waiting', route='self', requested_at=coalesce(requested_at,?) WHERE id=?",
                        self.store.now(), sub["id"])
         self.store.log("owner cancels by hand", "waiting", sub["company"], sub["id"])
-        known = self._company(sub)
+
+    def _by_hand(self, sub):
+        self.by_hand(sub)
+        known = self.company(sub)
         link = f"\nTheir cancel page: {e(known['cancel_url'])}" if known and known["cancel_url"] else ""
         self._ask("proof", sub["id"], f"Cancel <b>{e(sub['company'])}</b> on its website, in its app, or in your App Store or Google Play subscriptions.{link}\n\n"
                   "Then send me a <b>screenshot</b> of the confirmation page, or <b>paste</b> the confirmation email here.")
@@ -345,9 +363,7 @@ class Bot:
             return self._profile(text, sub)
         if kind == "proof" and sub:
             self.store.put("pending", {})
-            verdict = checker.judge_text(text)
-            self.worker.save_proof(sub["id"], None, "self", "pasted-text", "Pasted by you", text, verdict)
-            return self.worker.settle(sub["id"], verdict, "user")
+            return self.take_reply(sub, text)
         if kind == "contact_any" and sub:
             kind = "contact_email" if "@" in text else "contact_phone"
         if kind in ("contact_email", "follow_email") and sub:
@@ -355,23 +371,32 @@ class Bot:
             if not m:
                 return self.say("That doesn't look like one email address. Try again, or /help.")
             self.store.put("pending", {})
-            return self._propose(sub, "followup" if kind == "follow_email" else "cancel", "email", self._remember(sub, "email", text.lower()))
+            return self._propose(sub, "followup" if kind == "follow_email" else "cancel", "email", self.remember(sub, "email", text.lower()))
         if kind == "contact_phone" and sub:
             number = re.sub(r"[\s().-]", "", text)
             if not re.fullmatch(r"\+[1-9]\d{7,14}", number):
                 return self.say("Please include + and the country code, like +15555550100.")
             self.store.put("pending", {})
-            return self._propose(sub, "cancel", "phone", self._remember(sub, "phone", number))
+            return self._propose(sub, "cancel", "phone", self.remember(sub, "phone", number))
         self.say(HELP)
+
+    def take_reply(self, sub, text):
+        """The owner pasted what the company wrote."""
+        verdict = checker.judge_text(text)
+        self.worker.save_proof(sub["id"], None, "self", "pasted-text", "Pasted by you", text, verdict)
+        self.worker.settle(sub["id"], verdict, "user")
+
+    def save_profile(self, name, email):
+        self.store.put("profile", {"name": name, "email": email})
+        self.store.log("account details saved")
 
     def _profile(self, text, sub):
         m = EMAIL.search(text)
         name = re.sub(r"\s+", " ", EMAIL.sub("", text)).strip(" ,;<>") if m else ""
         if not m or not name or len(name) > 80:
             return self.say("I need both, like this: <code>Ada Obi, ada@example.com</code>")
-        self.store.put("profile", {"name": name, "email": m[0]})
+        self.save_profile(name, m[0])
         self.store.put("pending", {})
-        self.store.log("account details saved")
         self.say(f"Saved: {e(name)}, {e(m[0])}.")
         if sub:
             self._cancel(sub)
@@ -400,7 +425,7 @@ class Bot:
     def _status(self, _):
         count = {r["status"]: r["n"] for r in self.store.all("SELECT status, count(*) n FROM subscriptions GROUP BY status")}
         proven = self.store.one("SELECT count(*) n FROM subscriptions WHERE status='cancelled' AND confirmed_by='company'")["n"]
-        saved = sum(s["cents"] * 365 // s["period_days"] for s in self.store.all("SELECT * FROM subscriptions s WHERE status='cancelled' AND currency=? AND NOT EXISTS "
+        saved = sum(leaks.yearly(s) for s in self.store.all("SELECT * FROM subscriptions s WHERE status='cancelled' AND currency=? AND NOT EXISTS "
                                                                                  "(SELECT 1 FROM leaks WHERE sub_id=s.id AND kind='after_cancel')", self.cfg.currency))
         failed = self.store.one("SELECT count(*) n FROM jobs WHERE status IN ('failed','unknown')")["n"]
         self.say(f"📊 <b>Scoreboard</b>\n{self.tag}Proven by the company: {proven}\nConfirmed by you: {count.get('cancelled', 0) - proven}\n"
@@ -444,10 +469,14 @@ class Bot:
             return self.say("That button has expired. Use /delete again.")
         if self.worker.busy():
             return self.say("I'm in the middle of something. Press Stop first, then use /delete again.")
+        self.wipe()
+        self.say("🗑 Done. I've erased everything I had saved.")
+
+    def wipe(self):
         for folder in ("proof", "evidence"):
             shutil.rmtree(self.cfg.data_dir / folder, ignore_errors=True)
         self.store.erase()
-        self.say("🗑 Done. I've erased everything I had saved.")
+        self.forget()
 
     # called by the worker -----------------------------------------------------
 

@@ -1,7 +1,7 @@
 """Runs Tollbane.
 
   python -m tollbane            chat by asking Telegram for messages (your computer)
-  python -m tollbane serve      wait for Telegram to call us (a Sprite, port 8080)
+  python -m tollbane serve      run the website and wait for Telegram to call us (a Sprite, port 8080)
   python -m tollbane webhook U  tell Telegram to call us at the public address U
   python -m tollbane poke       wake the worker (for a schedule)
   python -m tollbane demo       play a whole cancellation in the terminal, no accounts needed
@@ -26,7 +26,7 @@ COMMANDS = {"subs": "Your subscriptions", "status": "Scoreboard", "history": "Ev
 
 
 class Tollbane:
-    def __init__(self, cfg, telegram=None, clock=None, services=None):
+    def __init__(self, cfg, telegram=None, clock=None, services=None, home=None):
         if cfg.practice:
             # Practice results must never be mistaken for real ones after switching to live.
             cfg.data_dir = cfg.data_dir / "practice"
@@ -43,6 +43,7 @@ class Tollbane:
         self.worker = self.bot.worker = Worker(self.store, cfg, services, self.bot)
         self.turn = threading.Lock()                     # one thing at a time
         self.held = threading.Event()                    # set once our own open request has arrived
+        self.home = home or self                         # house.py, when there is a website
 
     def handle(self, update):
         with self.turn:
@@ -60,21 +61,21 @@ class Tollbane:
             print(f"{what} crashed: {type(err).__name__}: {err}", file=sys.stderr)
             self.bot.say("⚠️ Something went wrong on my side. I saved the details, and I won't repeat anything on my own.")
 
+    def busy(self):
+        return self.worker.busy()
+
     def hold(self, seconds=60):
         """Returns when no job is running, or when the time is up."""
         self.held.set()
         end = time.time() + seconds
-        while time.time() < end:
-            with self.turn:
-                if not self.worker.busy():
-                    return
+        while time.time() < end and self.busy():
             time.sleep(1)
 
     def ticker(self):
         while True:
             self.tick()
             if self.worker.busy():
-                keep_awake(self)
+                keep_awake(self.home)
             time.sleep(3)
 
     def start(self):
@@ -129,40 +130,76 @@ def poll(app):
         time.sleep(1)
 
 
+MACHINE = ("/telegram", "/tick", "/hold")                # everything else belongs to the website
+
+
 def server(app, port=8080):
-    secret = app.cfg.webhook_secret
+    from . import web
+    secret, site = app.cfg.webhook_secret, hasattr(app, "accounts")
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 60                                     # a stuck visitor doesn't hold a thread for ever
+        server_version, sys_version = "Tollbane", ""
+
         def _reply(self, code, text="ok"):
             self.send_response(code)
             self.send_header("Content-Length", str(len(text)))
             self.end_headers()
             self.wfile.write(text.encode())
 
+        def _site(self, method, body=b"", show=True):
+            try:
+                r = web.respond(app, method, self.path, self.headers, body)
+            except Exception as err:                     # one bad page must not take the rest down
+                print(f"website crashed: {type(err).__name__}: {err}", file=sys.stderr)
+                r = web.page("Something went wrong", web.pages.message("Something", "went wrong.", "Nothing was sent or repeated. Please try again."), 500)
+            if method == "POST" and app.busy():          # before we answer, or the Sprite may sleep first
+                keep_awake(app)
+            self.send_response(r.code)
+            for name, value in r.headers.items():
+                self.send_header(name, value)
+            for value in r.cookies:
+                self.send_header("Set-Cookie", value)
+            self.send_header("Content-Length", str(len(r.body)))
+            self.end_headers()
+            if show:
+                self.wfile.write(r.body)
+
         def do_GET(self):
-            self._reply(200 if self.path == "/health" else 404, "ok" if self.path == "/health" else "")
+            if self.path == "/health":
+                return self._reply(200)
+            self._site("GET") if site else self._reply(404, "")
+
+        def do_HEAD(self):
+            self._site("GET", show=False) if site else self._reply(404, "")
 
         def do_POST(self):
+            size = self.headers.get("Content-Length") or "0"
+            size = int(size) if size.isdigit() else -1
+            path = self.path.split("?")[0]
+            if path not in MACHINE:
+                if not site:
+                    return self._reply(403, "")
+                if not 0 <= size <= web.limit(path):
+                    return self._reply(413, "")
+                return self._site("POST", self.rfile.read(size))
             given = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            size = int(self.headers.get("Content-Length") or 0)
             if not hmac.compare_digest(given.encode(), secret.encode()):
                 return self._reply(403, "")
-            if size > 1_000_000:
+            if not 0 <= size <= 1_000_000:
                 return self._reply(413, "")
             body = self.rfile.read(size)
-            if self.path == "/tick":
+            if path == "/tick":
                 app.tick()
-            elif self.path == "/hold":
+            elif path == "/hold":
                 app.hold()
-            elif self.path == "/telegram":
+            else:
                 try:
                     app.handle(json.loads(body))
                 except (ValueError, KeyError, TypeError):
                     return self._reply(400, "")
-                if app.worker.busy():                    # before we answer, or the Sprite may sleep first
+                if app.busy():                           # before we answer, or the Sprite may sleep first
                     keep_awake(app)
-            else:
-                return self._reply(404, "")
             self._reply(200)
 
         def log_message(self, *_):
@@ -180,6 +217,8 @@ def problems(cfg, command):
         yield "TOLLBANE_WEBHOOK_SECRET must be at least 16 letters or digits."
     if cfg.mode not in ("practice", "live"):
         yield "TOLLBANE_MODE must be practice or live."
+    if cfg.signups not in ("closed", "open"):
+        yield "TOLLBANE_SIGNUPS must be closed or open."
 
 
 def main():
@@ -202,7 +241,8 @@ def main():
         telegram.api("setWebhook", url=sys.argv[2].rstrip("/") + "/telegram", secret_token=cfg.webhook_secret,
                      allowed_updates=["message", "callback_query"], max_connections=1)
         return print("Telegram will now call", sys.argv[2])
-    app = Tollbane(cfg)
+    from .house import House
+    app = House(cfg)
     app.start()
     try:
         app.telegram.api("setMyCommands", commands=[{"command": k, "description": v} for k, v in COMMANDS.items()])

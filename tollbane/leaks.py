@@ -5,6 +5,7 @@ from statistics import median
 
 PERIODS = [(7, 6, 8), (14, 13, 15), (30, 26, 35), (91, 85, 98), (365, 350, 380)]
 NAMES = {7: "week", 14: "2 weeks", 30: "month", 91: "3 months", 365: "year"}
+TIMES = {7: 52, 14: 26, 30: 12, 91: 4, 365: 1}       # in a year
 GRACE = 3            # days a charge can take to post
 SIGNS = {"USD": "$", "GBP": "£", "EUR": "€", "NGN": "₦"}
 
@@ -12,6 +13,10 @@ SIGNS = {"USD": "$", "GBP": "£", "EUR": "€", "NGN": "₦"}
 def money(cents, currency):
     sign = SIGNS.get(currency)
     return f"{sign}{cents / 100:,.2f}" if sign else f"{cents / 100:,.2f} {currency}"
+
+
+def yearly(sub):
+    return sub["cents"] * TIMES[sub["period_days"]]
 
 
 def _d(text):

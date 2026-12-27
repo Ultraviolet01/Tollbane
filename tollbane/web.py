@@ -1,0 +1,504 @@
+"""The website: what each address does. It uses the same bot, worker and approval lock as the chat."""
+import hashlib
+import hmac
+import json
+import re
+from collections import OrderedDict
+from datetime import date, datetime, timedelta, timezone
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from . import checker, evidence, leaks, lock, pages, reader
+from .accounts import SESSION_DAYS, code_for, form_token
+from .ai import AIError
+from .bot import EMAIL, ICONS
+from .services import ServiceError
+
+STATIC = Path(__file__).parent / "static"
+SAMPLE = Path(__file__).parent.parent / "samples" / "statement.csv"
+FILES = {p.name: p.read_bytes() for p in STATIC.iterdir()}
+TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2", "jpg": "image/jpeg", "txt": "text/plain; charset=utf-8"}
+VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
+SESSION, SIGNIN = "__Host-tollbane", "__Host-signin"
+MAX_FILE, MAX_FORM = 15_000_000, 200_000
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; "
+                               "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin",
+    "Cache-Control": "no-store"}
+ABOUT = "Tollbane finds what you forgot you pay for, cancels it when you say yes, and gets the company to confirm."
+
+
+class Reply:
+    def __init__(self, body=b"", code=200, kind="text/html; charset=utf-8", **headers):
+        self.body, self.code = body.encode() if isinstance(body, str) else body, code
+        self.headers = {**HEADERS, "Content-Type": kind, **{k.replace("_", "-"): v for k, v in headers.items()}}
+        self.cookies = []
+
+    def cookie(self, name, value, seconds):
+        self.cookies.append(f"{name}={value}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Lax")
+        return self
+
+
+def go(where):
+    return Reply(code=303, Location=where)
+
+
+def page(title, body, code=200, head=""):
+    return Reply(pages.html(title, body, VERSION, head, ABOUT if title.startswith("Tollbane") else ""), code)
+
+
+def data(value, code=200):
+    return Reply(json.dumps(value), code, "application/json")
+
+
+def missing():
+    return page("Not found", pages.message("Nothing", "here.", "That page doesn’t exist."), 404)
+
+
+def limit(path):
+    return MAX_FILE if path == "/statement" else MAX_FORM
+
+
+def respond(house, method, target, headers, body=b""):
+    """Answers one request. Never raises for anything a visitor can cause."""
+    url = urlsplit(target)
+    path, query = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
+    try:
+        jar = SimpleCookie(headers.get("Cookie", ""))
+    except CookieError:
+        jar = {}
+    cookie = lambda name: jar[name].value if name in jar else ""
+    session = cookie(SESSION)
+    person = house.accounts.who(session)
+    if method == "GET":
+        if path.startswith("/static/") and path[8:] in FILES:
+            return Reply(FILES[path[8:]], 200, TYPES[path.rsplit(".", 1)[-1]], Cache_Control="public, max-age=31536000, immutable")
+        if path == "/":
+            return front(house, person, headers.get("Host", ""))
+        if path == "/privacy":
+            return page("Your data | Tollbane", pages.privacy(house.cfg.practice))
+        if path == "/login":
+            return login(house, person, cookie(SIGNIN), "again" in query)
+        if path == "/login/state":
+            row = house.accounts.signin(cookie(SIGNIN))
+            return data({"state": row["state"] if row else "gone"})
+        if path == "/gone":
+            return page("Erased", pages.message("All gone.", "Take care.", "Everything Tollbane saved about you has been erased.", "Back to the website"))
+    if not person:
+        if method == "GET" and Room.finds(path):
+            return go("/login")
+        return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if path == "/statement" else go("/login")
+    return Room(house, person, session).respond(method, path, query, headers, body)
+
+
+def front(house, person, host):
+    try:
+        bot = "https://t.me/" + house.username()
+    except ServiceError:
+        bot = "https://telegram.org"
+    head = ""
+    if re.fullmatch(r"[\w.-]+(:\d+)?", host) and "preview.jpg" in FILES:
+        head = (f'<meta property="og:title" content="Tollbane. Cancel for good."><meta property="og:description" content="{ABOUT}">'
+                f'<meta property="og:image" content="https://{host}/static/preview.jpg"><meta name="twitter:card" content="summary_large_image">')
+    return page("Tollbane. Cancel for good. Get it in writing.", pages.landing(bool(person), bot, house.cfg.practice, house.cfg.signups != "open"), head=head)
+
+
+def login(house, person, secret, again):
+    if person:
+        return go("/home")
+    row = None if again else house.accounts.signin(secret)
+    if row and row["state"] == "ok":
+        session = house.accounts.finish(secret)
+        if session:
+            return go("/start").cookie(SESSION, session, SESSION_DAYS * 86400).cookie(SIGNIN, "", 0)
+    fresh = None if row else house.accounts.new_signin()
+    if fresh:
+        secret, row = fresh, house.accounts.signin(fresh)
+    try:
+        link = f"https://t.me/{house.username()}?start={code_for(secret)}"
+    except ServiceError:
+        return page("Sign in", pages.message("Telegram isn’t", "answering.", "Please try again in a minute.", "Try again", "/login"), 503)
+    reply = page("Sign in | Tollbane", pages.login(row["state"], row["number"], link, house.cfg.signups != "open", house.cfg.practice))
+    return reply.cookie(SIGNIN, fresh, 600) if fresh else reply
+
+
+class Oops(Exception):
+    """The message is shown to the person."""
+
+
+class Room:
+    """The signed-in part, for one person."""
+
+    ROUTES = [(m, re.compile(p + r"\Z"), n) for m, p, n in (
+        ("GET", "/start", "begin"), ("GET", "/home", "home"), ("GET", "/add", "add"), ("GET", "/found", "found"), ("GET", "/account", "account"),
+        ("POST", "/account", "save_account"), ("POST", "/statement", "statement"), ("POST", "/sample", "sample"),
+        ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"),
+        ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
+        ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
+        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
+        ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/export", "export"),
+        ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("POST", "/logout", "logout"))]
+
+    def __init__(self, house, person, session):
+        self.house, self.person, self.session, self.token = house, person, session, form_token(session)
+        self.me = house.app(person["id"])
+        self.bot, self.store, self.worker, self.cfg = self.me.bot, self.me.store, self.me.worker, self.me.cfg
+        self.form = {}
+
+    @classmethod
+    def finds(cls, path):
+        return any(m == "GET" and p.match(path) for m, p, _ in cls.ROUTES)
+
+    def respond(self, method, path, query, headers, body):
+        for m, pattern, name in self.ROUTES:
+            found = pattern.match(path)
+            if m != method or not found:
+                continue
+            self.query, self.headers, self.body = query, headers, body
+            if method == "POST":
+                if name != "statement":
+                    self.form = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+                given = headers.get("X-Token", "") if name == "statement" else self.form.get("token", "")
+                if not hmac.compare_digest(given.encode(), self.token.encode()):
+                    return data({"error": "This page is out of date. Please reload it."}, 403) if name == "statement" else self.page(
+                        "Try again", pages.message("That page was", "out of date.", "Nothing was changed. Please go back and try again.", "Go home", "/home"), 403)
+            args = [int(x) for x in found.groups()]
+            with self.me.turn:                            # one thing at a time, shared with the chat and the worker
+                try:
+                    if path.startswith("/sub/"):
+                        args = [self.store.sub(args[0])]
+                        if not args[0]:
+                            return missing()
+                    return getattr(self, name)(*args)
+                except Oops as err:
+                    return self.home(str(err), 400)
+                except lock.Locked as err:
+                    return self.home(str(err), 409)
+                except ServiceError as err:
+                    self.store.log("service problem", "error", str(err))
+                    return self.home(f"{err}. Please try again.", 502)
+        return missing()
+
+    def page(self, title, body, code=200):
+        return page(title + " | Tollbane", body, code)
+
+    def inside(self, here, title, body, width=860, notice="", code=200):
+        return self.page(title, pages.app(here, self.person, self.cfg.practice, body, width, notice), code)
+
+    # getting started ----------------------------------------------------------
+
+    def begin(self):
+        return go("/home" if self.store.one("SELECT 1 FROM statements") else "/add")
+
+    def add(self):
+        first = not self.store.one("SELECT 1 FROM statements")
+        body = pages.add(self.token, first)
+        return self.page("Your charges", body) if first else self.inside("", "Send a statement", body, 960)
+
+    def _read(self, name, content):
+        st, _ = self.bot.take_statement(name, content)
+        notes = [n for n in st.notes] + ([f"{st.skipped} lines couldn’t be read, so something may be missing."] if st.skipped else [])
+        self.store.put("web_statement", {"rows": len(st.rows), "start": st.start, "end": st.end, "notes": notes})
+        n = len(self._decide())
+        self.bot.say("📄 I read the statement you added on the website. " + (f"{n} to look at. Decide there, or here with /subs." if n else "Nothing looks wrong."))
+
+    def statement(self):
+        if not self.body:
+            return data({"error": "That file is empty."}, 400)
+        try:
+            self._read(unquote(self.headers.get("X-File-Name", ""))[:200], self.body)
+        except reader.StatementError as err:
+            self.store.log("statement not read", "error", str(err))
+            return data({"error": str(err)}, 400)
+        except AIError:
+            self.store.log("AI could not read the statement", "error")
+            return data({"error": "I couldn’t read that PDF. A CSV export from your bank works best."}, 400)
+        except Exception as err:                          # a broken file must not take the page down
+            self.store.log("statement not read", "error", type(err).__name__)
+            return data({"error": "I couldn’t read that file. A CSV export from your bank works best."}, 400)
+        return data({"go": "/found"})
+
+    def sample(self):
+        self._read("statement.csv", SAMPLE.read_bytes())
+        return go("/found")
+
+    def found(self):
+        info = self.store.get("web_statement")
+        if not info:
+            return go("/add")
+        decide = self._decide()
+        others = self.store.one("SELECT count(*) n FROM subscriptions")["n"] - len(decide)
+        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others))
+
+    def account(self, notice="", code=200):
+        return self.inside("", "Your details", pages.back("Connections", "/connections") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
+
+    @staticmethod
+    def _next(given):
+        where = given.get("next", "")
+        return where if re.fullmatch(r"/sub/\d{1,9}/reach", where) else ""
+
+    def save_account(self):
+        name, email = re.sub(r"\s+", " ", self.form.get("name", "")).strip(), self.form.get("email", "").strip()
+        if not name or len(name) > 80 or len(email) > 200 or not EMAIL.fullmatch(email):
+            self.query = self.form
+            return self.account("Please give a name and one email address.", 400)
+        self.bot.save_profile(name, email)
+        return go(self._next(self.form) or "/connections")
+
+    # home ---------------------------------------------------------------------
+
+    def _why(self, sub):
+        order = list(ICONS)
+        rows = sorted(self.store.all("SELECT kind, text FROM leaks WHERE sub_id=?", sub["id"]), key=lambda r: order.index(r["kind"]))
+        if not rows:
+            return ""
+        if rows[0]["kind"] == "still_using":
+            return "Are you still using it?"
+        return re.sub(r"\d{4}-\d\d-\d\d", lambda m: pages.day(m[0]), rows[0]["text"][:1].upper() + rows[0]["text"][1:])
+
+    def _decide(self):
+        """Subscriptions with something to look at that nobody has decided about."""
+        subs = self.store.all("SELECT * FROM subscriptions WHERE status IN ('active','unsure')")
+        out = [(s, self._why(s)) for s in subs]
+        return sorted([x for x in out if x[1]], key=lambda x: -leaks.yearly(x[0]))
+
+    def _next_bill(self, sub):
+        due, today = date.fromisoformat(sub["next_bill"]), self.store.clock().date()
+        if due < today:
+            return f"Last charge {pages.day(sub['last_charge'])}"
+        return "Next charge " + {0: "today", 1: "tomorrow"}.get((due - today).days, pages.day(sub["next_bill"]))
+
+    def _late(self, sub):
+        """A charge that came after the company confirmed."""
+        if sub["status"] != "cancelled" or not self.store.one("SELECT 1 FROM leaks WHERE sub_id=? AND kind='after_cancel'", sub["id"]):
+            return None
+        return self.store.one("SELECT * FROM charges WHERE company_key=? AND currency=? AND date>? ORDER BY date DESC", sub["company_key"], sub["currency"], sub["confirmed_at"][:10])
+
+    def _line(self, sub):
+        status = sub["status"]
+        if self._late(sub):
+            return "Charged you again after cancelling", "no", "New charge"
+        if status == "cancelled":
+            return f"Cancelled on {pages.day(sub['confirmed_at'])}", "yes", "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you"
+        if status == "not_proven":
+            return "They never clearly confirmed it", "no", "Not proof"
+        if status == "waiting":
+            return ("Waiting for you to cancel it" if sub["route"] == "self" else "Waiting for their reply"), "idle", "Waiting"
+        return f"{leaks.money(sub['cents'], sub['currency'])} a {leaks.NAMES[sub['period_days']]}", "idle", "Keeping" if status == "keep" else "Looks normal"
+
+    def home(self, notice="", code=200):
+        decide = self._decide()
+        ids, order = {s["id"] for s, _ in decide}, ["not_proven", "waiting", "cancelled", "keep", "unsure", "active"]
+        rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids], key=lambda s: order.index(s["status"]))
+        same = [s for s in rest if s["status"] == "cancelled" and s["currency"] == self.cfg.currency and not self._late(s)]
+        info = {"any": bool(decide or rest), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
+                "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
+                "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
+        return self.inside("Home", "Home", pages.home(info, self.token), 940, notice, code)
+
+    # one subscription ---------------------------------------------------------
+
+    def _job(self, sub):
+        return self.store.one("SELECT * FROM jobs WHERE sub_id=? ORDER BY id DESC", sub["id"])
+
+    def _seconds(self, job):
+        due = datetime.strptime(job["run_after"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return int((due - self.store.clock()).total_seconds())
+
+    def _leaving(self, sub):
+        """The job that is about to go out or is on the phone right now."""
+        job = self._job(sub)
+        if job and job["route"] != "pack" and (job["status"] in ("sending", "calling") or (job["status"] == "queued" and self._seconds(job) <= 60)):
+            return job
+
+    def _mark(self, sub):
+        job, proof = self._job(sub), self.store.one("SELECT max(id) i FROM proof WHERE sub_id=?", sub["id"])["i"]
+        return f"{sub['status']}-{job['id'] if job else 0}-{job['status'] if job else ''}-{proof or 0}"
+
+    def state(self, sub):
+        return data({"mark": self._mark(sub)})
+
+    def sub(self, sub):
+        live, job, name = self._leaving(sub), self._job(sub), sub["company"]
+        proof = self.store.one("SELECT * FROM proof WHERE sub_id=? AND verdict!='supporting' ORDER BY id DESC", sub["id"])
+        pending = self.store.one("SELECT * FROM approvals WHERE sub_id=? AND status='pending' AND expires_at>? ORDER BY id DESC", sub["id"], self.store.now())
+        watching = False
+        if live:
+            body, watching = pages.sending(sub, live, self._seconds(live), self.cfg.stop_window, self.token), True
+        elif pending and pending["action"] != "dispute":
+            return go(f"/approve/{pending['id']}")
+        elif self._late(sub):
+            body = pages.dispute(sub, self._late(sub), self._letter(sub))
+        elif sub["status"] == "cancelled":
+            state = leaks.watch_state(self.store, sub)
+            if state.startswith("Not checked yet"):
+                state = f"After {pages.day((date.fromisoformat(sub['next_bill']) + timedelta(days=leaks.GRACE)).isoformat())}, send a new statement and Tollbane will check they really stopped"
+            body = pages.proven(sub, proof, state)
+        elif sub["status"] == "waiting":
+            later = job and job["status"] == "queued"
+            note = "Nobody answered, so Tollbane will call again within the hour." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "Tollbane is watching for their reply.")
+            body, watching = pages.waiting(sub, self.bot.company(sub), self.token, note), sub["route"] != "self"
+        elif sub["status"] == "not_proven":
+            unsure = job and job["status"] == "unknown"
+            why = f"{job['note']}. It may or may not have gone out, so Tollbane won’t repeat it on its own." if unsure else proof["reason"] if proof else "There’s no proof yet."
+            body = pages.not_proven(sub, None if unsure else proof, why, [] if unsure or not proof or not proof["text"] else self._checks(proof), self.token)
+        elif sub["status"] == "keep":
+            body = pages.kept(sub, "", self.token)
+        else:
+            return self.reach(sub)
+        if watching:
+            body = f'<div class="col" style="gap:26px" data-watch="/sub/{sub["id"]}/state" data-mark="{self._mark(sub)}">{body}</div>'
+        return self.inside("Home", name, body)
+
+    def _checks(self, proof):
+        if proof["kind"] == "call-transcript":
+            return checker.checklist(checker.company_side(proof["text"]))
+        ours = None
+        if proof["job_id"]:
+            asked = self.store.one("SELECT a.payload FROM approvals a JOIN jobs j ON j.approval_id=a.id WHERE j.id=?", proof["job_id"])
+            ours = checker.same_company(proof["source"], json.loads(asked["payload"])["to"])
+        return checker.checklist(proof["text"], ours)
+
+    def keep(self, sub):
+        self.bot.keep(sub)
+        return go("/home")
+
+    def cancel(self, sub):
+        if sub["status"] == "cancelled" or self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        self.store.log("choice", "cancel", sub["company"], sub["id"])
+        if not self.bot.company(sub):
+            self.bot.look_up(sub)
+        return go(f"/sub/{sub['id']}/reach")
+
+    def reach(self, sub, notice="", code=200):
+        if sub["status"] == "cancelled" or self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        if not self.store.get("profile"):
+            return go(f"/account?next=/sub/{sub['id']}/reach")
+        body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai))
+        return self.inside("Home", "Cancel " + sub["company"], body, 800, notice, code)
+
+    def _draft(self, sub, action, route, to):
+        if not self.store.get("profile"):
+            return go(f"/account?next=/sub/{sub['id']}/reach")
+        if self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        a, _ = self.bot.draft(sub, action, route, to)
+        return go(f"/approve/{a['id']}")
+
+    def route(self, sub):
+        route = self.form.get("route")
+        if route not in ("email", "phone") or sub["status"] == "cancelled":
+            return go(f"/sub/{sub['id']}")
+        known = self.bot.company(sub)
+        to = known[route] if known else None
+        if not to and self.cfg.practice:
+            to = self.bot.remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100")
+        return self._draft(sub, "cancel", route, to) if to else self.reach(sub, "Please add their contact first.", 400)
+
+    def contact(self, sub):
+        text = self.form.get("contact", "").strip()
+        number = re.sub(r"[\s().-]", "", text)
+        if len(text) <= 200 and EMAIL.fullmatch(text):
+            self.bot.remember(sub, "email", text.lower())
+        elif re.fullmatch(r"\+[1-9]\d{7,14}", number):
+            self.bot.remember(sub, "phone", number)
+        else:
+            return self.reach(sub, "Please give one email address, or a phone number starting with + and the country code.", 400)
+        return go(f"/sub/{sub['id']}/reach")
+
+    def followup(self, sub):
+        if sub["status"] not in ("not_proven", "waiting"):
+            return go(f"/sub/{sub['id']}")
+        known = self.bot.company(sub)
+        to = known["email"] if known else None
+        if not to and self.cfg.practice:
+            to = self.bot.remember(sub, "email", "support@practice-company.example")
+        return self._draft(sub, "followup", "email", to) if to else self.reach(sub, "Add their support email below, then choose email.")
+
+    def by_hand(self, sub):
+        if sub["status"] != "cancelled" and not self._leaving(sub):
+            self.bot.by_hand(sub)
+        return go(f"/sub/{sub['id']}")
+
+    def paste(self, sub):
+        text = self.form.get("text", "").strip()[:20_000]
+        if text and sub["status"] in ("waiting", "not_proven") and not self._leaving(sub):
+            self.bot.take_reply(sub, text)
+        return go(f"/sub/{sub['id']}")
+
+    # approving ----------------------------------------------------------------
+
+    def approval(self, approval_id):
+        a = self.store.one("SELECT * FROM approvals WHERE id=?", approval_id)
+        if not a:
+            return missing()
+        sub, payload = self.store.sub(a["sub_id"]), json.loads(a["payload"])
+        if a["status"] != "pending" or a["expires_at"] <= self.store.now() or payload["route"] == "pack":
+            return go(f"/sub/{a['sub_id']}" if a["status"] != "pending" else f"/sub/{a['sub_id']}/reach")
+        return self.inside("Home", "Your yes is needed", pages.approve(sub, a, payload, self.token, self.cfg), 960)
+
+    def decide(self, approval_id):
+        a, nonce = self.store.one("SELECT * FROM approvals WHERE id=?", approval_id), self.form.get("nonce", "")
+        if not a:
+            return missing()
+        if self.form.get("answer") != "yes":
+            lock.decline(self.store, approval_id, nonce)
+            return go("/home")
+        lock.approve(self.store, self.cfg, approval_id, nonce, self.person["id"])
+        return go(f"/sub/{a['sub_id']}")
+
+    def stop(self, job_id):
+        job = self.store.job(job_id)
+        if not job:
+            return missing()
+        said = self.worker.stop(job_id)
+        return self.home() if said.startswith("I ended") else self.inside("Home", "Stop", pages.back() + pages.head(*(
+            ("Stopped.", "Nothing was sent.", "You can start again whenever you like.") if said.startswith("Stopped") else ("Too late", "to stop.", said))) +
+            f'<p class="center">{pages.link("Go home", "/home", "big")}</p>')
+
+    # keeping records ----------------------------------------------------------
+
+    def _letter(self, sub):
+        return evidence.dispute_letter(self.store, sub, (self.store.get("profile") or {}).get("name", ""))
+
+    def evidence(self, sub):
+        name, content = evidence.build(self.store, self.cfg, sub["id"], self._letter(sub) if self._late(sub) else None)
+        self.store.log("evidence downloaded", "ok", name, sub["id"])
+        safe = re.sub(r"[^\w.-]", "_", name, flags=re.A)
+        return Reply(content, 200, "application/zip", Content_Disposition=f'attachment; filename="{safe}"')
+
+    def history(self):
+        days, today = OrderedDict(), self.store.clock().date()
+        for r in self.store.all("SELECT * FROM activity ORDER BY id DESC LIMIT 200"):
+            d = date.fromisoformat(r["at"][:10])
+            days.setdefault({0: "Today", 1: "Yesterday"}.get((today - d).days, pages.day(r["at"], True)), []).append(r)
+        return self.inside("History", "History", pages.history(days.items(), self.store.log_intact()), 800)
+
+    def connections(self):
+        last = self.store.one("SELECT * FROM statements ORDER BY end DESC")
+        return self.inside("Connections", "Connections", pages.connections(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token), 800)
+
+    def export(self):
+        tables = "charges statements subscriptions leaks companies approvals jobs proof reminders activity".split()
+        out = {t: [dict(r) for r in self.store.all(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
+        out["account"] = {**dict(self.person), "details": self.store.get("profile")}
+        return Reply(json.dumps(out, indent=2, ensure_ascii=False), 200, "application/json", Content_Disposition='attachment; filename="tollbane-data.json"')
+
+    def erase(self):
+        row = self.store.one("SELECT company FROM subscriptions WHERE status='waiting' AND route!='self'")
+        return self.inside("Connections", "Erase everything", pages.erase(self.token, row["company"] if row else ""), 720)
+
+    def wipe(self):
+        if self.worker.busy():
+            raise Oops("Something is being sent right now. Press Stop first, or wait a minute, then erase.")
+        self.bot.wipe()                                   # signs this person out everywhere too
+        return go("/gone").cookie(SESSION, "", 0)
+
+    def logout(self):
+        self.house.accounts.sign_out(self.session)
+        return go("/").cookie(SESSION, "", 0)

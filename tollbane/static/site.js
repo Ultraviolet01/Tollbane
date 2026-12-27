@@ -1,0 +1,77 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s), all = (s) => [...document.querySelectorAll(s)];
+
+// Front page: tap a reply, see if it counts.
+all("[data-try]").forEach((b) => b.addEventListener("click", () => {
+  all("[data-try]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  all("[data-ans]").forEach((a) => { a.hidden = a.dataset.ans !== b.dataset.try; });
+}));
+
+// Asks the server every two seconds while the page is showing, and again as soon as you come back to it.
+function watch(url, changed) {
+  let timer;
+  const ask = async () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (r.redirected) return location.reload();     // signed out meanwhile
+      if (r.ok && changed(await r.json())) return;
+    } catch { /* offline for a moment: ask again */ }
+    timer = setTimeout(ask, 2000);
+  };
+  document.addEventListener("visibilitychange", ask);
+  timer = setTimeout(ask, 2000);
+}
+const waiting = $("[data-wait]"), live = $("[data-watch]");
+if (waiting) watch("/login/state", ({ state }) => state !== waiting.dataset.wait && (location.replace("/login"), true));
+if (live) watch(live.dataset.watch, ({ mark }) => mark !== live.dataset.mark && (location.reload(), true));
+
+// The countdown before anything is sent.
+const ring = $("[data-left]");
+if (ring) {
+  const end = Date.now() + ring.dataset.left * 1000, of = +ring.dataset.of;
+  const step = () => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    $("span", ring).textContent = left;
+    $("[data-arc]", ring).setAttribute("stroke-dasharray", `${100 * left / of} 100`);
+    if (left) setTimeout(step, 250);
+  };
+  step();
+}
+
+// A button is pressed once, and says what it is doing if that takes a while.
+document.addEventListener("submit", (ev) => {
+  const form = ev.target, b = $("button", form);
+  if (form.dataset.upload || !b) return;
+  if (form.dataset.sent) return ev.preventDefault();
+  form.dataset.sent = 1;
+  if (form.dataset.busy) $("span", b).textContent = form.dataset.busy;
+  b.setAttribute("aria-disabled", "true");
+});
+window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
+
+// Sending a statement.
+const drop = $("[data-upload]");
+if (drop) {
+  const error = $("[data-error]"), status = $("[data-status]"), input = $("input", drop);
+  const say = (text) => { error.textContent = text; error.hidden = !text; };
+  const send = async (file) => {
+    if (!file || !status.hidden) return;
+    say("");
+    if (file.size > 15000000) return say("That file is over 15 MB. Please send one statement at a time.");
+    status.hidden = false;
+    let answer = {};
+    try {
+      const r = await fetch(drop.dataset.upload, { method: "POST", body: file, headers: { "X-Token": drop.dataset.token, "X-File-Name": encodeURIComponent(file.name) } });
+      answer = await r.json();
+    } catch { answer.error = "The file didn’t arrive. Please try again."; }
+    if (answer.go) return location.assign(answer.go);
+    status.hidden = true;
+    input.value = "";
+    say(answer.error || "Something went wrong. Please try again.");
+  };
+  input.addEventListener("change", () => send(input.files[0]));
+  ["dragover", "dragleave", "drop"].forEach((n) => drop.addEventListener(n, (ev) => { ev.preventDefault(); drop.classList.toggle("over", n === "dragover"); }));
+  drop.addEventListener("drop", (ev) => send(ev.dataTransfer.files[0]));
+}
