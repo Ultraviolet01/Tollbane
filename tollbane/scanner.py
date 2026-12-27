@@ -11,7 +11,7 @@ from .services import ServiceError
 
 WORDS = "receipt invoice payment paid subscription renew renewal renews renewed trial billing billed membership charged".split()
 LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription"}'
-DAYS, MOST, BATCH, LETTERS = 400, 400, 20, 2500
+DAYS, MOST, BATCH, LETTERS = 400, 300, 20, 2500
 MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
 SAME = 4                                                  # days between a receipt and the same charge on a statement
 

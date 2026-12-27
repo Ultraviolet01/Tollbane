@@ -115,11 +115,11 @@ def house(tmp_path, clock, google):
     return build(tmp_path, clock, google)
 
 
-def start(b, path="/google"):
+def start(b, path="/gmail"):
     return {k: v[0] for k, v in parse_qs(urlsplit(b.get(path, follow=False).where).query).items()}
 
 
-def with_google(house, b=None, path="/google"):
+def with_google(house, b=None, path="/gmail"):
     b = b or Browser(house)
     asked = start(b, path)
     return b.get(f"/gmail/back?state={asked['state']}&code=abc")
@@ -159,7 +159,7 @@ def test_google_signs_in_connects_gmail_and_scans_by_itself(house, google):
     google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 40)
     google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 10)
     b = Browser(house).get("/login")
-    assert "Continue with Google" in b.text and "Continue with Telegram" in b.text and "t.me" not in b.text
+    assert "Connect Gmail" in b.text and "Continue with Telegram" in b.text and "t.me" not in b.text
     asked = start(b)
     assert asked["scope"] == f"openid email profile {READ} {SEND}" and asked["redirect_uri"] == "https://t.example/gmail/back" and asked["code_challenge_method"] == "S256"
     b = with_google(house, b)
@@ -205,7 +205,7 @@ def test_only_the_browser_that_started_can_finish(house, google):
     assert "Nothing was" in a.get("/gmail/back?state=wrong&code=x").text and not google.tokens
     asked = start(a)
     b = sign_in(house, ADA)
-    b.cookies[web.GOOGLE] = a.cookies[web.GOOGLE]         # started signed out, finished signed in
+    b.cookies[web.GMAIL] = a.cookies[web.GMAIL]         # started signed out, finished signed in
     assert "Nothing was" in b.get(f"/gmail/back?state={asked['state']}&code=x").text and not google.tokens
 
 
@@ -294,7 +294,7 @@ def test_changing_gmail(house, google):
     b = with_google(house)
     app = me(house)
     google.who = "ada2@gmail.com"
-    assert "ada2@gmail.com" in with_google(house, b, "/google?next=/settings").get("/settings").text
+    assert "ada2@gmail.com" in with_google(house, b, "/gmail?next=/settings").get("/settings").text
     assert me(house, "ada2@gmail.com") is app and google.revoked == ["ref-ada@gmail.com"] and not house.accounts.by_google("id-ada@gmail.com")
 
 
@@ -528,16 +528,16 @@ def test_only_the_owner_can_save_the_codes(tmp_path, clock, google):
     guest, owner = sign_in(h, ADA), sign_in(h, OWNER)
     good = {"client_id": "123456789012-abcdef.apps.googleusercontent.com", "secret": "GOCSPX-verysecret"}
     assert guest.get("/setup").code == 404 and "/setup" not in guest.get("/settings").text
-    assert guest.post("/setup", **good).code == 404 and not h.google_file.exists()
+    assert guest.post("/setup", **good).code == 404 and not h.codes_file.exists()
     assert "https://x.example/gmail/back" in owner.get("/settings").get("/setup").text
     assert owner.post("/setup", client_id="nope", secret="x").code == 400
-    assert "codes are saved" in owner.post("/setup", **good).text and good["secret"] not in owner.text
-    assert h.google_file.stat().st_mode & 0o777 == 0o600 and good["secret"] not in owner.get("/export").text
+    assert "works through your own Google app" in owner.post("/setup", **good).text and good["secret"] not in owner.text
+    assert h.codes_file.stat().st_mode & 0o777 == 0o600 and good["secret"] not in owner.get("/export").text
     asked = start(owner)
-    assert asked["client_id"] == good["client_id"] and asked["redirect_uri"] == "https://x.example/gmail/back" and "Continue with Google" in Browser(h).get("/login").text
+    assert asked["client_id"] == good["client_id"] and asked["redirect_uri"] == "https://x.example/gmail/back" and "Connect Gmail" in Browser(h).get("/login").text
     assert guest.get("/home", follow=False).where == "/connect"
     again = build(tmp_path, clock, google, **off)         # still there after a restart
-    assert again.google.ready and again.app(BEN).bot.services.gmail.google.cfg.google_client_secret == good["secret"]
+    assert again.door.ready and again.app(BEN).bot.services.gmail.google.cfg.google_client_secret == good["secret"]
 
 
 def test_the_configured_address_beats_the_host_header(house):

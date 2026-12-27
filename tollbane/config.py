@@ -31,11 +31,15 @@ class Config:
     claude_url: str = field(default_factory=lambda: _env("CLAUDE_URL"))
     claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-opus-5-6"))
 
-    # Sending from people's own Gmail. Off until there is a client ID.
+    # Reading and sending with people's own Gmail, through our own Google app. Off until there is a client ID.
     site_url: str = field(default_factory=lambda: _env("TOLLBANE_SITE"))
     google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
     google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))
     google_token_url: str = field(default_factory=lambda: _env("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"))
+    # Or through Composio, whose Google app is already approved. This one is used if both are set.
+    composio_key: str = field(default_factory=lambda: _env("COMPOSIO_KEY"))
+    composio_config: str = field(default_factory=lambda: _env("COMPOSIO_CONFIG"))
+    composio_url: str = "https://backend.composio.dev/api/v3.1"
     google_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
     gmail_url: str = "https://gmail.googleapis.com"

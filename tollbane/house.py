@@ -12,7 +12,8 @@ from html import escape
 
 from .accounts import Accounts
 from .ai import AIError
-from .gmail import Gmail, Google
+from .composio import Composio
+from .gmail import Gmail, door
 from .services import Mailroom, ServiceError
 
 
@@ -49,13 +50,11 @@ class House:
         self.base.mkdir(parents=True, exist_ok=True)
         self.base.chmod(0o700)
         self.accounts = Accounts(self.base / "site.db", clock)
-        self.google_file = self.base / "google.json"      # codes the owner pasted on /setup, if they are not in .env
-        if not cfg.google_client_id and self.google_file.exists():
-            cfg = replace(cfg, **json.loads(self.google_file.read_text()))
-        self.google = Google(cfg)
+        self.codes_file = self.base / "codes.json"        # what the owner pasted on /setup, if it is not in .env
+        if not cfg.google_client_id and not cfg.composio_key and self.codes_file.exists():
+            cfg = replace(cfg, **json.loads(self.codes_file.read_text()))
         self.owner = Tollbane(replace(cfg, chat_id=self._chat(cfg.owner_id)), telegram, clock, home=self)
         self.cfg, self.telegram, self.ai = self.owner.cfg, self.owner.telegram, self.owner.bot.services.ai
-        self.google.cfg = self.cfg
         self.guests_practice = self.owner.cfg.practice or cfg.guests != "live"
         self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
         if self.mail:
@@ -102,42 +101,56 @@ class House:
 
     # Google -------------------------------------------------------------------
 
-    def google_back(self, start, code, person):
-        """Google sent somebody back. Returns (person id or None, what happened)."""
-        got = self.google.exchange(code, start["verifier"])
-        if not got["id"] or not got["email"]:
+    @property
+    def door(self):
+        return door(self.cfg)
+
+    @property
+    def via(self):
+        """"composio", "google", or "" while Gmail isn't set up."""
+        return self.door.name if self.door.ready else ""
+
+    def gmail_back(self, start, query, person):
+        """Somebody came back from Google. Returns (person id or None, what happened)."""
+        got = self.door.finish(start, query)
+        if not got or not got["id"] or not got["email"]:
             return None, "failed"
         if not got["allowed"]:
-            self.google.revoke(got["token"])              # they left a box unticked
             return None, "boxes"
+        keep = got["keep"]
         owner = self.accounts.by_google(got["id"])
         if person:
             if owner and owner["id"] != person["id"]:
+                self._leave(keep)
                 return None, "taken"
             person_id = person["id"]
         elif owner:
             person_id = owner["id"]
         elif not self.room_for_more:
-            self.google.revoke(got["token"])
+            if keep:
+                self.door.drop({**keep})
             return None, "closed"
         else:
             person_id = None
         old = self.app(person_id).store.get("gmail") if person_id else None
-        if not got["refresh"] and not (old and old["email"] == got["email"]):
+        if not keep and not (old and old["email"] == got["email"]):
             return None, "again"                          # Google only gives the lasting permission when asked to
         if person_id is None:
             person_id = self.accounts.join_google(got["id"], got["email"], got["name"])
         self.accounts.set_google(person_id, got["id"], got["email"])
         app = self.app(person_id)
-        if got["refresh"]:
+        if keep:
             changed = not old or old["email"] != got["email"]
             with app.turn:
-                if changed:
-                    app.bot.services.gmail.disconnect()   # tells Google to forget the old one
-                app.bot.services.gmail.connect(got["email"], got["refresh"])
+                app.bot.services.gmail.connect(got["email"], keep)   # and lets go of the old one
             if changed:
                 app.bot.scanner.start()                   # first look, straight away
         return person_id, "ok"
+
+    def _leave(self, keep):
+        """A connection nobody will use. The Gmail may belong to another account here, so Google's permission stays."""
+        if keep:
+            self.door.drop(keep, for_good=False)
 
     def drop_telegram(self, person_id):
         self.accounts.set_telegram(person_id, None)
@@ -164,7 +177,7 @@ class House:
             gone.bot.forget = lambda: None
             gone.bot.wipe()
         if kept:
-            stays.bot.services.gmail.connect(kept["email"], kept["refresh"])
+            stays.bot.services.gmail.connect(kept["email"], {k: v for k, v in kept.items() if k != "email"})
             stays.bot.scanner.start()
         return True
 
@@ -173,10 +186,14 @@ class House:
             self._username = self.telegram.api("getMe")["username"]
         return self._username
 
-    def set_google(self, client_id, secret, site):
-        """Saves the codes for Google sign-in and Gmail, and switches both on."""
-        new = {"google_client_id": client_id, "google_client_secret": secret, "site_url": site}
-        with os.fdopen(os.open(self.google_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    def set_composio(self, key, site):
+        """Saves the key if Composio accepts it, and switches Gmail on."""
+        made = Composio(replace(self.cfg, composio_key=key, site_url=site)).make_config()
+        self.set_codes(composio_key=key, composio_config=made, site_url=site)
+
+    def set_codes(self, **new):
+        """Remembers the owner's codes and uses them from now on."""
+        with os.fdopen(os.open(self.codes_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(new, f)
         for cfg in [self.cfg, *(a.cfg for a in self.apps.values())]:
             for name, value in new.items():

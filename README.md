@@ -13,7 +13,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 ## What it does
 
-1. You sign in with Google and it looks through your Gmail for receipts. It keeps only the company, price and date. You can add a bank statement (CSV or PDF), which is read in memory and not stored.
+1. You connect Gmail and it looks through your Gmail for receipts. It keeps only the company, price and date. You can add a bank statement (CSV or PDF), which is read in memory and not stored.
 2. It finds repeat charges, trials that became paid, price rises, double charges, and charges after cancelling.
 3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you.
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
@@ -25,7 +25,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 
 It runs in the same program as the bot, so both show the same thing and use the same approval lock.
 
-- **Signing in:** with Google, which also connects Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
+- **Signing in:** by connecting Gmail, or with Telegram and then Gmail. There are no passwords. For Telegram you tap the number your browser shows.
 - **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
 - **The first scan** starts by itself. After that use "Scan Gmail" on the website or `/scan` in Telegram.
 - **Overview, Approvals and Settings** are in the sidebar. Approvals shows what is waiting for you, approved and rejected.
@@ -41,14 +41,12 @@ In live mode the owner of the account sends the email, because companies trust t
 2. It looks in your Gmail for the company's answer. Only an answer from the company's own address counts.
 3. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
 
-Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. To switch Google on:
+### Setting up Gmail
 
-1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
-2. Set up the consent screen as **External**. Use `/privacy` on your site as the privacy policy.
-3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
-4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
+Sign in on your website and open `/setup`, which only the owner can see. It has the steps and a place to paste the codes. There are two ways:
 
-While the Google app is in testing, only people on its test list can use it, up to 100. Opening it to everyone needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
+- **Composio:** its Google app is already approved, so anybody can connect. Google's page says "Composio" and asks for full Gmail access, because Composio has no smaller option, and Composio keeps the permission. `tollbane/composio.py` only lets through reading, and sending what was approved. You must set the project's OAuth callback verifier URL to `https://your-site/gmail/back`. Without it, a link sent to somebody else could connect their Gmail to the sender's account, so Tollbane refuses to connect.
+- **Your own Google app:** Google's page says "Tollbane" and asks only for `gmail.readonly` and `gmail.send`. Up to 100 people can use it until Google has reviewed it, and because it reads mail that includes a yearly security assessment.
 
 Only the owner can also let Tollbane write from its own address or phone. Guests never can.
 

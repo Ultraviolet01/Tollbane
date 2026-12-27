@@ -187,9 +187,9 @@ class Accounts:
 
     # Google -------------------------------------------------------------------
 
-    def start_google(self, person_id=None, next_url=""):
-        """Returns (state, verifier). The state goes to Google and into this browser's cookie, and must come back in both."""
-        state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+    def start_google(self, person_id=None, next_url="", keep=""):
+        """Returns (state, verifier). `keep` is stored in place of the verifier. The state goes to Google and into this browser's cookie, and must come back in both."""
+        state, verifier = secrets.token_urlsafe(24), keep or secrets.token_urlsafe(48)
         with self.lock:
             self._run("DELETE FROM google_starts WHERE expires_at<=?", self._now())
             self._run("DELETE FROM google_starts WHERE state_hash NOT IN (SELECT state_hash FROM google_starts ORDER BY expires_at DESC LIMIT ?)", MAX_WAITING - 1)
