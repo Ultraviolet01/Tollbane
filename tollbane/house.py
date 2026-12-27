@@ -155,12 +155,14 @@ class House:
         return person_id, "ok"
 
     def drop_gmail(self, person_id, email):
-        """Takes one Gmail away, but never the last one."""
+        """Takes one Gmail away and tells Google. After the last one, Tollbane only remembers whose account it is, so they can come back."""
         app = self.app(person_id)
-        if email not in app.bot.services.gmail.addresses or len(app.bot.services.gmail.addresses) < 2:
+        if email not in app.bot.services.gmail.addresses:
             return False
+        last = len(app.bot.services.gmail.addresses) == 1
         app.bot.services.gmail.disconnect(email)
-        self.accounts.drop_google(person_id, email)
+        if not last:
+            self.accounts.drop_google(person_id, email)
         return True
 
     def drop_telegram(self, person_id):

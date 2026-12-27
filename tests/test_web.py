@@ -246,7 +246,9 @@ def test_cancelling_from_the_website(house, clock):
     clock.forward(days=35)
     b = sign_in(house, ADA)
     b.get("/add").upload(b"Date,Description,Amount,Currency\n2027-01-28,SQ *FITGYM 0423,-40.00,USD\n2027-01-30,GREEN GROCER 118,-50.00,USD\n")
-    assert "charged you" in b.get(f"/sub/{fit}").text and "To my bank," in b.text and "FG-48213" in b.text
+    assert "charged you" in b.get(f"/sub/{fit}").text and "To my bank," not in b.text         # a dispute needs its own yes
+    b.post(f"/sub/{fit}/dispute")
+    assert "To my bank," in b.text and "FG-48213" in b.text
 
 
 def test_stop_and_no_from_the_website(house, clock):

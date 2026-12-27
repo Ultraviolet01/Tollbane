@@ -156,9 +156,10 @@ def choose(closed, practice):
 <p class="p center">No password. No bank login.{soon} <a href="/privacy">How your data is used</a></p>''')
 
 
-def connect(token):
-    """Someone who came in with Telegram still needs Gmail."""
-    return flow(0, head("One more step:", "your Gmail.", "It’s how Tollbane finds what you pay for, and how it writes to companies as you.")
+def connect(token, before=False):
+    """Someone who came in with Telegram still needs Gmail. So does someone who disconnected theirs."""
+    return flow(None if before else 0, (head("Gmail is", "disconnected.", "Tollbane can’t read or send anything now. What it already found is kept, and waits here until you connect again or erase it.") if before else
+                                        head("One more step:", "your Gmail.", "It’s how Tollbane finds what you pay for, and how it writes to companies as you."))
                 + f'''<div class="card pad">{google_button("Connect Gmail")}{WARNING}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
 <li class="row g12">{icon("check", 21)}<span>Sends an email only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Can’t change or delete your email</span></li></ul></div>
 <div class="wrapf g12" style="justify-content:center">{press("Sign out", "/logout", token, "text")}{link("Erase my account", "/erase", "text")}</div>''')
@@ -281,7 +282,7 @@ def home(data, token):
     saved = f'<p class="lead" style="font-size:19px">Already cancelled: <mark>{money(data["saved"], data["currency"])} a year</mark></p>' if data["saved"] else ""
     cards = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{e(why)}</p><p class="s">{e(data["next"](s))}</p></div>
 <p class="price"><b>{money(s["cents"], s["currency"])}</b><br> a {leaks.NAMES[s["period_days"]]}</p>
-<div class="acts">{press("Cancel it", f"/sub/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/sub/{s['id']}/keep", token, "white")}</div></li>''' for s, why in decide)
+<div class="acts">{press("Cancel it", f"/sub/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/sub/{s['id']}/keep", token, "white")}{press("Not sure", f"/sub/{s['id']}/unsure", token, "text")}</div></li>''' for s, why in decide)
     rest = "".join(f'''<li><a class="row g16" href="/sub/{s["id"]}" style="flex-wrap:wrap;text-decoration:none">{tile(s["company"])}<span style="flex:1 1 180px;min-width:0"><strong class="p17">{e(s["company"])}</strong><br>
 <span class="p">{e(line)}</span></span>{pill(kind, label)}</a></li>''' for s, line, kind, label in data["rest"])
     ask = f'<a class="note row g12" href="/approvals" style="text-decoration:none">{icon("approve", 21)}<span class="fill"><strong>{data["waiting"]} waiting for your yes.</strong> Nothing is sent until you approve it.</span>{icon("arrow", 19)}</a>' if data["waiting"] else ""
@@ -583,8 +584,12 @@ def proven(sub, proof, watch):
 <div class="band p17">{f'<strong>That’s {money(yearly(sub), sub["currency"])} a year.</strong> ' if sub["cents"] else ""}{e(watch)}.</div>'''
 
 
-def dispute(sub, late, letter):
+def dispute(sub, late, letter, token):
     name, i = e(sub["company"]), sub["id"]
+    if not letter:
+        return f'''{back()}<div class="col g16 start">{pill("no", "New charge")}{two(f"{name} charged you", f"{money(late['cents'], late['currency'])} <em>again.</em>")}
+<p class="p p17">{day(late["date"], True)}, after it was cancelled. Tollbane can write a letter to your bank, with all the proof attached.</p></div>
+<div class="wrapf g12">{press("Yes, prepare the letter", f"/sub/{i}/dispute", token, "big", "file", busy="Writing…")}{link("Not now", "/home", "white big")}</div><p class="band p17">Nothing is sent to anyone. You read it first, and you give it to your bank yourself.</p>'''
     return f'''{back()}<div class="col g16 start">{pill("no", "New charge")}{two(f"{name} charged you", f"{money(late['cents'], late['currency'])} <em>again.</em>")}
 <p class="p p17">{day(late["date"], True)}, after it confirmed your cancellation. Your letter is ready.</p></div><div class="split"><div class="card letter" style="padding:28px 30px">{e(letter)}</div>
 <div class="col g12">{link("Download letter and proof", f"/sub/{i}/evidence", "big full", "download")}{link("Back to overview", "/home", "white big full")}<div class="band p p17">Tollbane never contacts your bank. Send this in your bank’s app or give it to them in a branch.</div></div></div>'''
@@ -629,7 +634,7 @@ def settings(person, last, box, profile, token, gmails, most, google, telegram, 
     on = pill("yes", "Connected")
     who = f'@{e(person["username"])}' if person["username"] else "Your chat with the bot"
     if gmails:
-        mail = "".join(row("mail", e(a), on, "Reads receipts and replies, and sends only after your yes", press("Remove", "/gmail/remove", token, "text", email=a) if len(gmails) > 1 else "") for a in gmails)
+        mail = "".join(row("mail", e(a), on, "Reads receipts and replies, and sends only after your yes", press("Remove" if len(gmails) > 1 else "Disconnect", "/gmail/remove", token, "text", email=a)) for a in gmails)
         mail += (row("mail", "Another Gmail?", "", f"You can connect up to {most}, if some of your subscriptions use a different address", link("Add", "/google?next=/settings", "white")) if len(gmails) < most
                  else f'<li class="p">You’ve connected {most} Gmails, which is the most. Remove one to add another. What it found stays.</li>')
     elif google:

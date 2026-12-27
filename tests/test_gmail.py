@@ -316,7 +316,7 @@ def another(house, google, b, address):
 def test_changing_gmail(house, google):
     b = with_google(house)
     app = me(house)
-    assert "Remove" not in b.get("/settings").text and "needs one Gmail" in b.post("/gmail/remove", email="ada@gmail.com").text
+    assert "Disconnect" in b.get("/settings").text and "isn’t connected" in b.post("/gmail/remove", email="ben@gmail.com").text
     another(house, google, b, "ada2@gmail.com")
     text = b.get("/settings").text
     assert "ada@gmail.com" in text and "ada2@gmail.com" in text and me(house, "ada2@gmail.com") is app and not google.revoked
@@ -481,7 +481,7 @@ def test_permission_taken_back(house, google, clock):
     clock.forward(seconds=16)
     house.tick()
     assert not google.sent and "connected again" in app.store.one("SELECT note FROM jobs ORDER BY id DESC")["note"]
-    assert "One more step:" in b.get("/home").text
+    assert "Gmail is" in b.get("/home").text and "disconnected." in b.text
 
 
 def test_an_unclear_send_is_never_repeated(house, google, clock):
@@ -647,7 +647,7 @@ def test_it_looks_right_after_a_cancelled_plan_would_have_charged(house, google,
     google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 0)
     house.tick()
     finish_scan(house, app)
-    assert app.bot.scanner.thread is not first and "New charge" in b.get("/home").text and "To my bank," in b.get("/sub/1").text
+    assert app.bot.scanner.thread is not first and "New charge" in b.get("/home").text and "To my bank," in b.post("/sub/1/dispute").text
     again = app.bot.scanner.thread
     house.tick()
     assert app.bot.scanner.thread is again                # once, not on every tick

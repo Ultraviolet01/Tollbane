@@ -250,12 +250,17 @@ class Bot:
         self.keep(sub)
         self.say(f"👍 Keeping <b>{e(sub['company'])}</b>. I'll still tell you if the price goes up.")
 
-    def _unsure(self, sub):
+    def unsure(self, sub):
+        """Asks again in a week."""
         due = (self.store.clock().date() + timedelta(days=7)).isoformat()
         self.store.run("UPDATE subscriptions SET status='unsure' WHERE id=? AND status='active'", sub["id"])
+        self.store.run("DELETE FROM reminders WHERE sub_id=? AND kind='decide' AND done=0", sub["id"])
         self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(?,?,?,?)", sub["id"], "decide", due,
                        f"Did you use {sub['company']} this week?")
         self.store.log("choice", "not sure", sub["company"], sub["id"])
+
+    def _unsure(self, sub):
+        self.unsure(sub)
         self.say(f"No problem. I'll ask about <b>{e(sub['company'])}</b> again on {due}.")
 
     def _cancel(self, sub):
@@ -482,7 +487,8 @@ class Bot:
     def _dispute(self, sub):
         if not sub["confirmed_at"]:
             return self.say("I need proof of the cancellation before I can prepare a dispute.")
-        a = lock.propose(self.store, self.cfg, sub["id"], "dispute", {"route": "pack", "company": sub["company"]})
+        late = self.store.one("SELECT id FROM charges WHERE company_key=? AND currency=? AND date>? ORDER BY date DESC", sub["company_key"], sub["currency"], sub["confirmed_at"][:10])
+        a = lock.propose(self.store, self.cfg, sub["id"], "dispute", {"route": "pack", "company": sub["company"], **({"charge": late["id"]} if late else {})})
         self.say(f"🔒 <b>Your yes is needed</b>\nPrepare a dispute pack for <b>{e(sub['company'])}</b>: a letter plus all the evidence.\n"
                  "I won't send it. You give it to your bank.",
                  [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]])

@@ -177,7 +177,7 @@ class Room:
         ("GET", "/start", "begin"), ("GET", "/home", "home"), ("GET", "/add", "add"), ("GET", "/found", "found"), ("GET", "/account", "account"),
         ("POST", "/account", "save_account"), ("POST", "/statement", "statement"), ("POST", "/listen", "listen"),
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
-        ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
+        ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/unsure", "unsure"), ("POST", r"/sub/(\d{1,9})/dispute", "dispute"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
@@ -255,7 +255,7 @@ class Room:
     def connect(self):
         if not self.house.google.ready or self.bot.services.gmail.address:
             return go("/start")
-        return self.page("Connect Gmail", pages.connect(self.token))
+        return self.page("Connect Gmail", pages.connect(self.token, bool(self.person["google_id"])))
 
     # scanning Gmail -----------------------------------------------------------
 
@@ -281,8 +281,8 @@ class Room:
 
     def remove_gmail(self):
         if not self.house.drop_gmail(self.person["id"], self.form.get("email", "")):
-            raise Oops("Tollbane needs one Gmail to work. Add another first, then remove this one.")
-        return go("/settings")
+            raise Oops("That Gmail isn’t connected.")
+        return go("/settings" if self.bot.gmails else "/connect")
 
     def start_scan(self):
         self.bot.scanner.start()
@@ -356,8 +356,13 @@ class Room:
     def _decide(self):
         """Subscriptions with something to look at that nobody has decided about."""
         subs = self.store.all("SELECT * FROM subscriptions WHERE status IN ('active','unsure')")
-        out = [(s, self._why(s)) for s in subs]
+        out = [(s, self._why(s)) for s in subs if not self._asks_again(s)]
         return sorted([x for x in out if x[1]], key=lambda x: -leaks.yearly(x[0]))
+
+    def _asks_again(self, sub):
+        """The day Tollbane asks again about something they weren't sure of, if that is still to come."""
+        row = self.store.one("SELECT due FROM reminders WHERE sub_id=? AND kind='decide' AND done=0 AND due>?", sub["id"], self.store.now()[:10]) if sub["status"] == "unsure" else None
+        return row["due"] if row else None
 
     def _next_bill(self, sub):
         on = f". {self.bot.on(sub)}" if self.bot.on(sub) else ""
@@ -401,6 +406,8 @@ class Room:
             return "They never clearly confirmed it", "no", "Not proof"
         if status == "waiting":
             return ("Waiting for you to cancel it" if sub["route"] == "self" else "Waiting for their reply"), "idle", "Waiting"
+        if self._asks_again(sub):
+            return f"{leaks.price(sub)}. Tollbane asks again on {pages.day(self._asks_again(sub))}", "idle", "Not sure"
         if status == "active" and date.fromisoformat(sub["last_charge"]) + timedelta(days=sub["period_days"] * 1.5) < self.store.clock().date():
             return f"{leaks.price(sub)}. No charge since {pages.day(sub['last_charge'])}", "idle", "Looks ended"
         return leaks.price(sub) + (f". {self.bot.on(sub)}" if self.bot.on(sub) else ""), "idle", "Keeping" if status == "keep" else "Looks normal"
@@ -469,7 +476,8 @@ class Room:
         elif pending and pending["action"] != "dispute":
             return go(f"/approve/{pending['id']}")
         elif self._late(sub):
-            body = pages.dispute(sub, self._late(sub), self._letter(sub))
+            late = self._late(sub)
+            body = pages.dispute(sub, late, self._letter(sub) if self._agreed(sub, late) else "", self.token)
         elif sub["status"] == "cancelled":
             state = leaks.watch_state(self.store, sub)
             if state.startswith("Not checked yet"):
@@ -532,6 +540,23 @@ class Room:
             asked = self.store.one("SELECT a.payload FROM approvals a JOIN jobs j ON j.approval_id=a.id WHERE j.id=?", proof["job_id"])
             ours = checker.same_company(proof["source"], json.loads(asked["payload"])["to"])
         return checker.checklist(proof["text"], ours)
+
+    def unsure(self, sub):
+        self.bot.unsure(sub)
+        return go("/home")
+
+    def _agreed(self, sub, late):
+        """A dispute needs its own yes, for the newest charge."""
+        return self.store.one("SELECT 1 FROM approvals WHERE sub_id=? AND action='dispute' AND status='approved' AND payload LIKE ?", sub["id"], f'%"charge":{late["id"]}%')
+
+    def dispute(self, sub):
+        """Their yes to preparing a dispute. Nothing is sent: the bank only hears from them."""
+        late = self._late(sub)
+        if late and not self._agreed(sub, late):
+            a = lock.propose(self.store, self.cfg, sub["id"], "dispute", {"route": "pack", "company": sub["company"], "charge": late["id"]})
+            lock.approve(self.store, self.cfg, a["id"], a["nonce"], self.person["id"])
+            self.worker.tick()                            # makes the pack, and copies the owner's to Box
+        return go(f"/sub/{sub['id']}")
 
     def keep(self, sub):
         self.bot.keep(sub)
@@ -699,7 +724,7 @@ class Room:
         return evidence.dispute_letter(self.store, sub, (self.store.get("profile") or {}).get("name", ""))
 
     def evidence(self, sub):
-        name, content = evidence.build(self.store, self.cfg, sub["id"], self._letter(sub) if self._late(sub) else None)
+        name, content = evidence.build(self.store, self.cfg, sub["id"], self._letter(sub) if (late := self._late(sub)) and self._agreed(sub, late) else None)
         self.store.log("evidence downloaded", "ok", name, sub["id"])
         safe = re.sub(r"[^\w.-]", "_", name, flags=re.A)
         return Reply(content, 200, "application/zip", Content_Disposition=f'attachment; filename="{safe}"')
