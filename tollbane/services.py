@@ -1,10 +1,13 @@
 """Everything outside Tollbane. On a Sprite these URLs are connector addresses, so no key is held here."""
 import json
 import mimetypes
+import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
+from html import unescape
 from urllib.parse import quote, urlencode
 
 
@@ -97,19 +100,58 @@ class AgentMail:
         self.base = f"{url.rstrip('/')}/v0/inboxes/{quote(inbox, safe='')}"
         self.inbox = inbox
 
-    def send(self, to, subject, text):
-        out = call("AgentMail", "POST", f"{self.base}/messages/send", {"to": [to], "subject": subject, "text": text})
+    def send(self, to, subject, text, cc=""):
+        body = {"to": [to], "subject": subject, "text": text, **({"cc": [cc]} if cc else {})}
+        out = call("AgentMail", "POST", f"{self.base}/messages/send", body)
         return out.get("message_id", ""), out.get("thread_id", "")
 
     def inbound(self):
-        """Newest messages that other people sent to us."""
-        listed = call("AgentMail", "GET", f"{self.base}/messages?{urlencode({'limit': 50})}").get("messages", [])
+        """Newest messages that other people sent to us. AgentMail leaves out spam and forged senders unless asked."""
+        listed = call("AgentMail", "GET", f"{self.base}/messages?{urlencode({'limit': 100})}").get("messages", [])
         return [{"id": m["message_id"], "thread": m.get("thread_id", ""), "from": _address(m.get("from", "")),
                  "subject": m.get("subject") or ""} for m in listed if self.inbox.lower() not in str(m.get("from", "")).lower()]
 
     def text(self, message_id):
         m = call("AgentMail", "GET", f"{self.base}/messages/{quote(message_id, safe='')}")
-        return m.get("text") or m.get("extracted_text") or ""
+        return m.get("text") or m.get("extracted_text") or plain(m.get("html") or "")
+
+    def watch(self, address):
+        """Asks AgentMail to call this address when a message arrives."""
+        root, _, inbox = self.base.partition("/v0/inboxes/")
+        call("AgentMail", "POST", f"{root}/v0/webhooks", {"url": address, "event_types": ["message.received"], "inbox_ids": [self.inbox]})
+
+
+class Mailroom(AgentMail):
+    """One inbox shared by everybody. Looks at most every 15 seconds, however many people are waiting."""
+
+    EVERY = 15
+
+    def __init__(self, url, inbox):
+        super().__init__(url, inbox)
+        self.lock, self.next, self.last = threading.Lock(), 0, []
+
+    def refresh(self):
+        self.next = 0
+
+    def inbound(self):
+        with self.lock:
+            if time.monotonic() >= self.next:
+                self.next = time.monotonic() + self.EVERY
+                try:
+                    self.last = super().inbound()
+                except ServiceError as err:
+                    self.last = err
+            if isinstance(self.last, ServiceError):
+                raise ServiceError(str(self.last))
+            return self.last
+
+
+def plain(page):
+    """The words of an email that only came as a web page."""
+    page = re.sub(r"(?is)<(style|script|head)\b.*?</\1>|<!--.*?-->", " ", page)
+    page = re.sub(r"(?i)<(?:br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", page)
+    lines = (" ".join(unescape(ln).split()) for ln in re.sub(r"<[^>]+>", " ", page).splitlines())
+    return "\n".join(ln for ln in lines if ln)
 
 
 def _address(sender):
@@ -122,7 +164,7 @@ class PracticeMail:
     def __init__(self, store):
         self.store = store
 
-    def send(self, to, subject, text):
+    def send(self, to, subject, text, cc=""):
         thread = "practice-" + secrets.token_hex(4)
         if "written confirmation" in subject.lower():
             reply = ("Hello,\n\nYour membership has been cancelled and you will not be charged again.\n"
@@ -239,10 +281,14 @@ class Services:
 
     def __init__(self, cfg, store, ai=None):
         self.ai = ai
+        self.gmail = None
         self.box = Box(cfg.box_upload_url, cfg.box_folder) if cfg.box_upload_url else None
         if cfg.practice:
             self.mail, self.phone, self.ears = PracticeMail(store), PracticeCall(), PracticeTranscriber()
         else:
+            if cfg.google_client_id and cfg.site_url:
+                from .gmail import Gmail
+                self.gmail = Gmail(cfg, store)
             self.mail = AgentMail(cfg.agentmail_url, cfg.agentmail_inbox) if cfg.agentmail_url and cfg.agentmail_inbox else None
             self.phone = Vapi(cfg.vapi_url, cfg.vapi_phone_id, cfg.max_call_seconds) if cfg.vapi_url and cfg.vapi_phone_id else None
             self.ears = Deepgram(cfg.deepgram_url) if cfg.deepgram_url else None

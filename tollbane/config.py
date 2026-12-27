@@ -30,11 +30,25 @@ class Config:
     claude_url: str = field(default_factory=lambda: _env("CLAUDE_URL"))
     claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-opus-5-6"))
 
-    # The website. "closed" means only the owner can sign in; "open" lets anyone with Telegram join, in practice mode.
+    # Sending from people's own Gmail. Off until there is a client ID.
+    site_url: str = field(default_factory=lambda: _env("TOLLBANE_SITE"))
+    google_client_id: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_ID"))
+    google_client_secret: str = field(default_factory=lambda: _env("GOOGLE_CLIENT_SECRET"))
+    google_token_url: str = field(default_factory=lambda: _env("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token"))
+    google_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
+    gmail_url: str = "https://gmail.googleapis.com"
+
+    # Whether guests get real cancelling. Only counts when TOLLBANE_MODE is live too.
+    guests: str = field(default_factory=lambda: _env("TOLLBANE_GUESTS", "practice"))
+    # The website. "closed" means only the owner can sign in; "open" lets anyone with Telegram join.
     signups: str = field(default_factory=lambda: _env("TOLLBANE_SIGNUPS", "closed"))
     max_people: int = 50
     guest_ai: int = 15             # times a guest can use AI in a day
     guests_ai: int = 200           # times all guests together can
+
+    may_send: bool = True          # may real emails leave from Tollbane's own address? Never for guests.
+    daily_requests: int = 10       # real emails and calls Tollbane itself sends in a day
 
     stop_window: int = 15          # seconds to press Stop before an email leaves
     approval_hours: int = 24       # an unused approval request dies after this

@@ -27,8 +27,26 @@ It runs in the same program as the bot, so both show the same thing and use the 
 
 - **Signing in:** there are no passwords. You open a link in Telegram and tap the number your browser shows, which also connects your Telegram.
 - **Who can sign in:** only you, until you set `TOLLBANE_SIGNUPS=open`. Then anyone with Telegram can join, up to 50 people.
-- **Guests:** each has a separate database, approvals and history. They always get practice mode, even if yours is live, and have a daily limit on AI use.
+- **Guests:** each has a separate database, approvals and history. They get practice mode until you set both `TOLLBANE_MODE` and `TOLLBANE_GUESTS` to `live`, and have a daily limit on AI use.
 - **Leaving:** "Erase everything" deletes an account straight away.
+
+## Real requests
+
+In live mode the owner of the account sends the email, because companies trust the address on the account and often refuse any other.
+
+1. With Gmail connected, you approve the exact email and Tollbane sends it from your Gmail. You have 15 seconds to press Stop. Without Gmail, it opens the email in your own email app and you press send.
+2. With an AgentMail inbox set up, that inbox is in Cc. Tollbane sees what you sent, and any reply sent to everyone.
+3. If the company replies only to you, forward it to the inbox or paste it. That is marked "Confirmed by you".
+4. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
+
+The Gmail permission is send-only (`gmail.send`): Tollbane can't read, change or delete your mail. To switch it on:
+
+1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
+2. Set up the consent screen as **External**, with the scopes `openid`, `email` and `gmail.send`. Use `/privacy` on your site as the privacy policy.
+3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
+4. Put `TOLLBANE_SITE`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env` and restart.
+
+Only the owner can also let Tollbane write from its own address or phone. Guests never can.
 
 ## Safety rules
 
@@ -57,7 +75,8 @@ It runs in the same program as the bot, so both show the same thing and use the 
 
    Requests without your webhook secret are refused.
 6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
-7. Add a Sprites automation that runs `bash deploy/run.sh poke` every hour, so replies and reminders are handled while the Sprite sleeps.
+7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
+8. Reminders need the Sprite awake too. Have something open `https://your-sprite-url/health` a few times a day.
 
 To run on your own computer instead: set the same values and use `python -m tollbane`.
 
@@ -65,8 +84,8 @@ To run on your own computer instead: set the same values and use `python -m toll
 
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
 - It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
-- There is no Gmail connection yet, so it only sees new charges when you send a statement.
-- Many companies only accept email from your own address. Use "I'll send it from my own email" for those.
+- It can't read your email, so it only sees new charges when you send a statement.
+- Many companies only accept email from your own address. That is why live mode uses yours.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
 - To look up how to cancel, the company's name is sent to Anthropic, which searches the web.
 - A statement you send passes through Telegram. PDFs that need AI are also sent to Anthropic, with long card numbers hidden.

@@ -59,9 +59,8 @@ class Browser:
         return json.loads(self.raw)
 
 
-@pytest.fixture
-def house(tmp_path, clock):
-    h = House(Config(data_dir=tmp_path / "d", mode="practice", owner_id=OWNER, signups="open", webhook_secret="s" * 20), Telegram(quiet=True), clock)
+def with_phone(h):
+    """Lets a test type to the bot and tap its buttons as anybody."""
     n = [0]
 
     def send(who, **body):
@@ -71,6 +70,12 @@ def house(tmp_path, clock):
     h.type = lambda who, text: send(who, message={"message_id": 1, "from": {"id": who, "first_name": f"P{who}", "username": f"u{who}"}, "chat": chat(who), "text": text})
     h.tap = lambda who, data: send(who, callback_query={"id": "q", "from": {"id": who}, "data": data, "message": {"message_id": 1, "chat": chat(who)}})
     return h
+
+
+@pytest.fixture
+def house(tmp_path, clock):
+    h = House(Config(data_dir=tmp_path / "d", mode="practice", owner_id=OWNER, signups="open", webhook_secret="s" * 20), Telegram(quiet=True), clock)
+    return with_phone(h)
 
 
 def begin(house):

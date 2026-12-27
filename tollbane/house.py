@@ -1,7 +1,7 @@
 """One Tollbane for each person, each with its own database, approval lock and history.
 
-The owner's keeps its old place on disk. Guests can only ever have practice mode, because
-email replies are still matched by subscription number, which is not unique between people.
+The owner's keeps its old place on disk. Guests get practice mode unless both the owner's mode
+and TOLLBANE_GUESTS are live, and then they send every email from their own address.
 """
 import threading
 import time
@@ -10,7 +10,7 @@ from html import escape
 
 from .accounts import Accounts
 from .ai import AIError
-from .services import ServiceError
+from .services import Mailroom, ServiceError
 
 
 class Allowance:
@@ -44,6 +44,10 @@ class House:
         self.accounts = Accounts(self.base / "site.db", clock)
         self.owner = Tollbane(replace(cfg), telegram, clock, home=self)
         self.cfg, self.telegram, self.ai = self.owner.cfg, self.owner.telegram, self.owner.bot.services.ai
+        self.guests_practice = self.owner.cfg.practice or cfg.guests != "live"
+        self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
+        if self.mail:
+            self.owner.bot.services.mail = self.mail      # everyone shares one inbox, and one look at it
         self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.Lock(), False, ""
         self.owner.bot.forget = lambda: self.accounts.forget(cfg.owner_id)
         self.held = threading.Event()
@@ -54,9 +58,11 @@ class House:
         """The Tollbane that belongs to this person."""
         with self.lock:
             if person_id not in self.apps:
-                cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, mode="practice",
-                              claude_url="", box_upload_url="")      # the owner's Box is not for guests
+                cfg = replace(self.cfg, data_dir=self.base / "people" / str(int(person_id)), owner_id=person_id, mode="practice" if self.guests_practice else "live",
+                              may_send=False, claude_url="", agentmail_url="", vapi_url="", box_upload_url="")      # the owner's accounts are not for guests
                 app = self.build(cfg, self.telegram, self.clock, home=self)
+                if self.mail and not self.guests_practice:
+                    app.bot.services.mail = self.mail     # only to read replies: may_send is off
                 if self.ai:
                     app.bot.services.ai = Allowance(self.ai, lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai))
                 app.bot.forget = lambda: self.accounts.forget(person_id)
@@ -146,6 +152,12 @@ class House:
     def tick(self):
         for app in list(self.apps.values()):
             app.tick()
+
+    def mail_arrived(self):
+        """AgentMail says there is a new message. We don't take its word for what it says: we go and look."""
+        if self.mail:
+            self.mail.refresh()
+            self.tick()
 
     def busy(self):
         return any(app.busy() for app in list(self.apps.values()))

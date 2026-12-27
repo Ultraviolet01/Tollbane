@@ -113,6 +113,22 @@ def checklist(text, from_company=None):
         (not any(re.search(p, body, re.I) for p in TRAPS.values()), "No fee, pause or new offer")]
 
 
+def forwarded(text):
+    """The company's words inside an email the owner forwarded, or "" if nothing was forwarded."""
+    parts = re.split(r"(?im)^.*(?:forwarded message|original message).*$", text, maxsplit=1)
+    if len(parts) < 2:
+        return ""
+    lines = [re.sub(r"^\s*>+ ?", "", ln) for ln in parts[1].strip().splitlines()]
+    while lines and (not lines[0].strip() or re.match(r"\s*\**(?:from|date|sent|subject|to|cc|reply-to)\**\s*:", lines[0], re.I)):
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+def address(sender):
+    m = re.search(r"([\w.+-]+@[\w.-]+)>?\s*$", sender.strip())
+    return m[1].lower() if m else ""
+
+
 def same_company(sender, contact):
     """A reply only counts if it comes from the domain we wrote to."""
     m = re.search(r"@([\w.-]+)>?\s*$", sender.strip())

@@ -3,9 +3,11 @@
   python -m tollbane            chat by asking Telegram for messages (your computer)
   python -m tollbane serve      run the website and wait for Telegram to call us (a Sprite, port 8080)
   python -m tollbane webhook U  tell Telegram to call us at the public address U
+  python -m tollbane mailhook U tell AgentMail to call us at U when a reply arrives, which also wakes a sleeping Sprite
   python -m tollbane poke       wake the worker (for a schedule)
   python -m tollbane demo       play a whole cancellation in the terminal, no accounts needed
 """
+import hashlib
 import hmac
 import json
 import shutil
@@ -18,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .bot import Bot
 from .config import Config
 from .db import Store
-from .services import ServiceError, Services, Telegram, call
+from .services import AgentMail, ServiceError, Services, Telegram, call
 from .worker import Worker
 
 COMMANDS = {"subs": "Your subscriptions", "status": "Scoreboard", "history": "Everything I've done", "trial": "Warn me before a trial bills",
@@ -133,6 +135,11 @@ def poll(app):
 MACHINE = ("/telegram", "/tick", "/hold")                # everything else belongs to the website
 
 
+def mail_path(secret):
+    """Where AgentMail calls. It can't send our secret in a header, so the address itself is hard to guess."""
+    return "/mail/" + hashlib.sha256(b"mail:" + secret.encode()).hexdigest()[:40]
+
+
 def server(app, port=8080):
     from . import web
     secret, site = app.cfg.webhook_secret, hasattr(app, "accounts")
@@ -177,6 +184,9 @@ def server(app, port=8080):
             size = self.headers.get("Content-Length") or "0"
             size = int(size) if size.isdigit() else -1
             path = self.path.split("?")[0]
+            if site and hmac.compare_digest(path.encode(), mail_path(secret).encode()):
+                app.mail_arrived()
+                return self._reply(200)
             if path not in MACHINE:
                 if not site:
                     return self._reply(403, "")
@@ -213,12 +223,14 @@ def problems(cfg, command):
         yield "TELEGRAM_URL is missing."
     if not cfg.owner_id:
         yield "TOLLBANE_OWNER_ID is missing. Until you set it, I will only tell people their ID."
-    if command in ("serve", "webhook", "poke") and len(cfg.webhook_secret) < 16:
+    if command in ("serve", "webhook", "mailhook", "poke") and len(cfg.webhook_secret) < 16:
         yield "TOLLBANE_WEBHOOK_SECRET must be at least 16 letters or digits."
     if cfg.mode not in ("practice", "live"):
         yield "TOLLBANE_MODE must be practice or live."
     if cfg.signups not in ("closed", "open"):
         yield "TOLLBANE_SIGNUPS must be closed or open."
+    if cfg.guests not in ("practice", "live"):
+        yield "TOLLBANE_GUESTS must be practice or live."
 
 
 def main():
@@ -226,7 +238,7 @@ def main():
     if command == "demo":
         from .demo import run
         return run()
-    if command not in ("poll", "serve", "webhook", "poke"):
+    if command not in ("poll", "serve", "webhook", "mailhook", "poke"):
         return print(__doc__)
     cfg = Config()
     found = list(problems(cfg, command))
@@ -241,6 +253,9 @@ def main():
         telegram.api("setWebhook", url=sys.argv[2].rstrip("/") + "/telegram", secret_token=cfg.webhook_secret,
                      allowed_updates=["message", "callback_query"], max_connections=1)
         return print("Telegram will now call", sys.argv[2])
+    if command == "mailhook":
+        AgentMail(cfg.agentmail_url, cfg.agentmail_inbox).watch(sys.argv[2].rstrip("/") + mail_path(cfg.webhook_secret))
+        return print("AgentMail will now call", sys.argv[2])
     from .house import House
     app = House(cfg)
     app.start()

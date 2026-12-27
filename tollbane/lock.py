@@ -8,7 +8,9 @@ from .db import iso
 
 # Anything not named here cannot be approved, so there is no way to say yes to
 # a fee, an upgrade, a pause or a discount.
-ACTIONS = {"cancel": {"email", "phone"}, "followup": {"email"}, "dispute": {"pack"}}
+# "own" is an email the owner sends themselves. "gmail" is one Tollbane sends from the owner's Gmail.
+ACTIONS = {"cancel": {"own", "gmail", "email", "phone"}, "followup": {"own", "gmail", "email"}, "dispute": {"pack"}}
+SENDS = ("email", "phone", "gmail")                       # something leaves, so there is time to press Stop
 
 
 class Locked(Exception):
@@ -26,6 +28,8 @@ def _digest(sub_id, action, canon):
 def propose(store, cfg, sub_id, action, payload):
     if payload.get("route") not in ACTIONS.get(action, ()):
         raise Locked("That is not something Tollbane is allowed to do.")
+    if payload["route"] in ("email", "phone") and not cfg.practice and not cfg.may_send:
+        raise Locked("Please send this one from your own email.")
     canon = _canon(payload)
     with store.tx():
         store.run("UPDATE approvals SET status='replaced' WHERE sub_id=? AND status='pending'", sub_id)
@@ -57,9 +61,13 @@ def approve(store, cfg, approval_id, nonce, user_id):
             if store.one("SELECT 1 FROM jobs WHERE sub_id=? AND status IN ('queued','sending','calling')", a["sub_id"]):
                 raise Locked("I'm already working on this one.")
             payload = json.loads(a["payload"])
+            if not cfg.practice and payload["route"] in SENDS and store.one(
+                    "SELECT count(*) n FROM jobs WHERE practice=0 AND route IN ('email','phone','gmail') AND status!='stopped' AND run_after>?",
+                    iso(store.clock() - timedelta(days=1)))["n"] >= cfg.daily_requests:
+                raise Locked("That's the most requests I can send for you in a day. Please try again tomorrow.")
             store.run("UPDATE approvals SET status='approved', approved_by=?, approved_at=? WHERE id=?",
                       user_id, store.now(), approval_id)
-            wait = cfg.stop_window if payload["route"] != "pack" else 0
+            wait = cfg.stop_window if payload["route"] in SENDS else 0
             job_id = store.run(
                 "INSERT INTO jobs(approval_id,sub_id,route,status,practice,run_after) VALUES(?,?,?,'queued',?,?)",
                 approval_id, a["sub_id"], payload["route"], int(cfg.practice),

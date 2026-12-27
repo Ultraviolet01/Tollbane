@@ -2,6 +2,8 @@
 from datetime import date
 from html import escape as e
 
+from urllib.parse import quote as percent
+
 import segno
 
 from . import checker, leaks
@@ -142,9 +144,12 @@ def login(state, number, url, closed, practice=False):
 <p class="p center">The link works once, for 10 minutes.{" Real cancelling is coming soon. For now, a made-up company replies." if practice else ""}</p>''')
 
 
+GMAIL = "Lets Tollbane send requests from your own address, only after you approve each one."
+
+
 # getting started -------------------------------------------------------------------------------------
 
-def add(token, first):
+def add(token, first, gmail):
     body = head("Show it what", "you’re paying for.", "A bank statement is all it needs. No bank login.") + f'''
 <div class="split"><section class="card pad gold">{tint("upload", True)}<h2 class="sm">Send a statement</h2>
 <p class="p p17">A CSV or PDF from your bank. It’s read once and not kept. Three months or more works best.</p>
@@ -152,9 +157,9 @@ def add(token, first):
 <label class="btn big" for="file">{icon("file", 19)}Choose a file</label><span class="s wide">or drop it here</span></form>
 <p class="bad" role="alert" hidden data-error></p><p role="status" class="p center" hidden data-status>Reading your statement…</p>
 {press("Try it with an example statement", "/sample", token, "white full", busy="Reading…")}</section>
-<section class="card pad">{tint("mail")}<div class="row g12"><h2 class="sm">Gmail</h2>{pill("idle", "Not yet")}</div>
-<p class="p p17">Soon it will find receipts, renewals and trials in your email. It will be read-only.</p>
-<p class="s">Google has to approve this before we can switch it on.</p></section></div>'''
+<section class="card pad">{tint("mail")}<div class="row g12"><h2 class="sm">Gmail</h2>{pill("yes", "Connected") if "@" in gmail else "" if gmail else pill("idle", "Not yet")}</div>
+<p class="p p17">{GMAIL if gmail else "Soon Tollbane can send requests from your own Gmail, only after you approve each one."}</p>{link("Connect Gmail", "/gmail/connect", "white full") if gmail == "ready" else ""}
+<p class="s">Send-only. It can’t read, change or delete your email.</p></section></div>'''
     if first:
         return flow(1, body + '<p class="center"><a href="/home" style="display:inline-block;padding:12px;font-weight:500">Skip for now</a></p>', 960)
     return f'{back()}{body}'
@@ -205,7 +210,7 @@ def account(token, profile, next_url, name):
 <button class="btn big full">Save</button></form>'''
 
 
-def reach(sub, known, token, practice, searched):
+def reach(sub, known, token, practice, searched, routes, connect=False):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -218,30 +223,57 @@ def reach(sub, known, token, practice, searched):
     else:
         text = ("Their own site didn’t show a contact Tollbane can trust. " if searched else "") + "Tollbane won’t guess an address."
 
+    can = dict(routes)
+
     def option(ic, route, label, value, small, main):
-        if not value and not practice:
+        if route not in can or not (value or practice):
             return ""
         button = press("Choose", f"/sub/{i}/route", token, "" if main else "white", route=route)
         return (f'<li class="item{" gold" if main else ""}">{tint(ic, main)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">{label}</h2>'
                 f'<p class="any">{e(value or "Practice company")}</p><p class="s">{small}</p></div>{button}</li>')
     page = known.get("cancel_url") or ""
     seen = f'From {e(known["url"].split("//")[-1][:60])}. ' if web and known.get("url") else ""
-    items = (option("mail", "email", "By email", known.get("email"), seen + "Best for proof", True)
+    offer = (f'<li class="item gold">{tint("mail", True)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Send from your Gmail</h2><p>One tap after you approve</p>'
+             f'<p class="s">Send-only. It can’t read your email</p></div>{link("Connect", f"/gmail/connect?next=/sub/{i}/reach")}</li>') if connect and known.get("email") else ""
+    items = (offer + option("mail", "gmail", "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
+             + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
+             + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
+                      seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
              + option("phone", "phone", "By phone", known.get("phone"), "It says it’s an AI and that the call is recorded", False)
              + f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">I’ll do it myself</h2>'
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
              + f'<p class="s">Then paste what they say. It’s marked “Confirmed by you”</p></div>{press("Choose", f"/sub/{i}/self", token, "white")}</li>')
     check = f'<strong>Is this your {name}?</strong> Other companies may share the name. ' if web else ""
     return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div><ul class="col g12">{items}</ul>
-<details class="note"><summary style="cursor:pointer">{check}<u>Use a different contact</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
+<details class="note"{"" if practice or known.get("email") else " open"}><summary style="cursor:pointer">{check}<u>{"Use a different contact" if practice or known.get("email") else "Add their support email"}</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
 <label class="field" style="flex:1 1 260px"><span class="sr">Email address, or phone number starting with +</span><input name="contact" required maxlength="200" placeholder="Email, or phone starting with +"></label><button class="btn">Use this</button></form></details>'''
 
 
+def own_email(sub, a, p, token):
+    """The owner sends it themselves, so we fill in their email app and wait for them to say it's gone."""
+    i, name, cc = sub["id"], e(sub["company"]), p.get("cc", "")
+    q = lambda pairs: "&".join(f"{k}={percent(v, safe='@')}" for k, v in pairs if v)
+    mailto = f"mailto:{percent(p['to'], safe='@+')}?" + q((("cc", cc), ("subject", p["subject"]), ("body", p["body"].replace("\n", "\r\n"))))
+    gmail = "https://mail.google.com/mail/?view=cm&fs=1&" + q((("to", p["to"]), ("cc", cc), ("su", p["subject"]), ("body", p["body"])))
+    copy = f"<dt>Cc</dt><dd>{e(cc)}</dd>" if cc else ""
+    why = "Keep the Cc. It lets Tollbane see what you sent, and their reply." if cc else "When they reply, paste it into Tollbane."
+    return f'''{back("How to reach them", f"/sub/{i}/reach")}<div class="col g16">{two("Send this to", f"<em>{name}.</em>")}<p class="p p17">Send it from <strong>{e(p["email"])}</strong>, the email on your account. {why}</p></div>
+<div class="split"><div><div class="card" style="overflow:hidden"><dl class="mailto" style="margin:0"><dt>To</dt><dd>{e(p["to"])}</dd>{copy}<dt>Subject</dt><dd>{e(p["subject"])}</dd></dl><div class="letter" style="padding:24px 26px">{e(p["body"])}</div></div></div>
+<div class="col g12"><p class="s">Step 1</p>{link("Open my email app", mailto, "big full", "mail")}{link("Open in Gmail", gmail, "white full", attrs='target="_blank" rel="noopener noreferrer"')}
+<p class="s" style="padding-top:10px">Step 2, after you press send</p>{press("I’ve sent it", f"/approve/{a['id']}", token, "white big full", "check", nonce=a["nonce"], answer="yes")}{press("Not now", f"/approve/{a['id']}", token, "text full", nonce=a["nonce"], answer="no")}</div></div>'''
+
+
 def approve(sub, a, payload, token, cfg):
-    i, name = sub["id"], e(sub["company"])
-    if payload["route"] == "email":
+    if payload["route"] == "own":
+        return own_email(sub, a, payload, token)
+    i, name, warn = sub["id"], e(sub["company"]), ""
+    if payload["route"] in ("email", "gmail"):
         first, second, act = "Send this", f"to <em>{name}?</em>", "Approve and send"
-        what = f'''<div class="card" style="overflow:hidden"><dl class="mailto" style="margin:0"><dt>To</dt><dd>{e(payload["to"])}</dd><dt>Subject</dt><dd>{e(payload["subject"])}</dd></dl>
+        sender = f"<dt>From</dt><dd>{e(payload['from'])}</dd>" if payload.get("from") else ""
+        copy = f"<dt>Cc</dt><dd>{e(payload['cc'])}</dd>" if payload.get("cc") else ""
+        if payload.get("from") and payload["from"] != payload["email"].lower():
+            warn = f'<p class="bad">This leaves from {e(payload["from"])}, but your account email is {e(payload["email"])}. They may refuse.</p>'
+        what = f'''<div class="card" style="overflow:hidden"><dl class="mailto" style="margin:0">{sender}<dt>To</dt><dd>{e(payload["to"])}</dd>{copy}<dt>Subject</dt><dd>{e(payload["subject"])}</dd></dl>
 <div class="letter" style="padding:24px 26px">{e(payload["body"])}</div></div>'''
         covers = "This one email, once, exactly as you see it. No fees, pauses or offers."
     else:
@@ -250,14 +282,14 @@ def approve(sub, a, payload, token, cfg):
 
 It hangs up after {cfg.max_call_seconds // 60} minutes. If nobody answers, it tries up to {cfg.max_call_attempts} times.</div></div>'''
         covers = "This one call, to this number. No fees, pauses or offers."
-    return f'''{back("How to reach them", f"/sub/{i}/reach")}{two(first, second)}<div class="split"><div>{what}</div><div class="col g12">
-{press(act, f"/approve/{a['id']}", token, "big full", "check", nonce=a["nonce"], answer="yes")}{press("No, don’t send" if payload["route"] == "email" else "No, don’t call", f"/approve/{a['id']}", token, "white big full", nonce=a["nonce"], answer="no")}
+    return f'''{back("How to reach them", f"/sub/{i}/reach")}{two(first, second)}{warn}<div class="split"><div>{what}</div><div class="col g12">
+{press(act, f"/approve/{a['id']}", token, "big full", "check", nonce=a["nonce"], answer="yes")}{press("No, don’t send" if payload["route"] != "phone" else "No, don’t call", f"/approve/{a['id']}", token, "white big full", nonce=a["nonce"], answer="no")}
 {press("I’ll do it myself", f"/sub/{i}/self", token, "text full")}<div class="band col g8"><h2 class="h3">What your yes covers</h2><p class="p p17">{covers}</p></div></div></div>'''
 
 
 def sending(sub, job, seconds, window, token):
     left = max(0, min(window, seconds))
-    what = "Emailing" if job["route"] == "email" else "Calling"
+    what = "Calling" if job["route"] == "phone" else "Emailing"
     if job["status"] == "calling":
         return f'<div class="col mid g30">{two("On the phone with", f"<em>{e(sub["company"])}.</em>")}<p class="lead" style="max-width:32ch">You can end the call at any time.</p>{press("End the call", f"/job/{job['id']}/stop", token, "dark", "stop")}</div>'
     return f'''<div class="col mid g30">{two(f"{what} {e(sub['company'])}", "<em>in a moment.</em>")}
@@ -272,15 +304,17 @@ def paste_box(sub, token, label="Paste what they wrote"):
 <button class="btn">Check it</button><p class="s">For a screenshot, send it to the bot in Telegram.</p></form>'''
 
 
-def waiting(sub, known, token, note):
+def waiting(sub, known, token, note, inbox=""):
     name, i = e(sub["company"]), sub["id"]
     if sub["route"] == "self":
         page = (known["cancel_url"] if known else "") or ""
         go = link("Open their cancel page", page, "big", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else ""
         return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting for you")}{two(f"Cancel {name}", "<em>your way.</em>")}<p class="p p17">Cancel on their website or app, or in your App Store or Google Play subscriptions. Then show Tollbane what they said.</p>{go}</div>
 {paste_box(sub, token)}<div>{press("Let Tollbane do it instead", f"/sub/{i}/cancel", token, "white", busy="Looking up…")}</div>'''
+    if inbox:
+        note += f" If they reply only to you, forward it to {inbox}."
     return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting")}{two(f"Waiting for {name}.", "<em>Sent isn’t cancelled.</em>")}
-<p class="p p17">{e(note)} You’ll get a message in Telegram when they answer.</p></div>{paste_box(sub, token, "Did they reply to you instead? Paste it here")}
+<p class="p p17">{e(note)}{" You’ll get a message in Telegram when they answer." if inbox or sub["route"] not in ("own", "gmail") else ""}</p></div>{paste_box(sub, token, "Did they reply to you instead? Paste it here")}
 <div>{press("Ask again in writing", f"/sub/{i}/followup", token, "white", "mail")}</div>'''
 
 
@@ -341,7 +375,7 @@ def kept(sub, watch, token):
 
 # history and connections -----------------------------------------------------------------------------
 
-STEPS = {"statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once",
+STEPS = {"statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
          "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended",
          "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
          "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
@@ -365,19 +399,26 @@ def history(days, intact):
 <p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
 
 
-def connections(person, last, box, profile, token):
+def connections(person, last, box, profile, token, gmail):
     def row(ic, title, badge, text, button):
         return f'<li class="item">{tint(ic)}<div style="flex:1 1 240px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{title}</h2>{badge}</div><p class="p any">{text}</p></div>{button}</li>'
     who = f'@{e(person["username"])}' if person["username"] else e(person["name"])
     rows = (row("send", "Telegram", pill("yes", "Connected"), f"{who}. Your chat answers only you", press("Sign out", "/logout", token, "white"))
             + row("file", "Bank statement", pill("yes", "Read") if last else pill("idle", "None yet"), f"Covers up to {day(last['end'], True)}. The file wasn’t kept" if last else "CSV or PDF, read once and not kept",
                   link("Send one", "/add", "white"))
-            + row("mail", "Gmail", pill("idle", "Not yet"), "Google has to approve this before we can switch it on", "")
+            + (row("mail", "Gmail", pill("yes", "Connected"), f"{e(gmail)}. Send-only, after your yes", press("Disconnect", "/gmail/disconnect", token, "white")) if "@" in gmail
+               else row("mail", "Gmail", "", "Send approved requests from your own address. It can’t read your email", link("Connect", "/gmail/connect", "white")) if gmail
+               else row("mail", "Gmail", pill("idle", "Not yet"), "Soon: send approved requests from your own address", ""))
             + (row("lock", "Evidence copies", pill("yes", "On"), "Every receipt is also saved to your Box", "") if box else "")
             + row("check", "Your details", "", f'{e(profile["name"])}, {e(profile["email"])}' if profile else "The name and email companies know you by", link("Change" if profile else "Add", "/account", "white")))
     return f'''{two("What Tollbane", "<em>can reach.</em>")}<ul class="col g12">{rows}</ul><section class="band col g16 start" style="padding:clamp(24px,3.4vw,38px)">{two("Leaving?", "<em>One button.</em>", "sm", "h2")}
 <p class="p p17">No call, no survey, no offers. Your account, history and evidence are erased straight away, so download anything you want to keep first.</p>
 <div class="wrapf g12">{link("Erase everything", "/erase", "danger", "trash")}{link("Download my data", "/export", "white", "download")}</div></section>'''
+
+
+def gmail_declined(where):
+    return f'''{head("No problem.", "Nothing was connected.", "Tollbane can’t send from your Gmail.")}<div class="card pad"><p class="p p17">You closed Google’s page, waited too long, or left the “send email” box unticked. Tollbane needs that box to send what you approve.</p>
+{link("Try Gmail again", "/gmail/connect" + (f"?next={where}" if where else ""), "big full")}{link("Send it myself instead", where or "/home", "white big full")}</div>'''
 
 
 def erase(token, waiting_for):
@@ -391,21 +432,24 @@ def message(first, second, text, button="Go home", href="/"):
     return flow(None, head(first, second, text) + f'<p class="center">{link(button, href, "big")}</p>')
 
 
-def privacy(practice):
+def privacy(practice, gmail):
+    google = """<h2>If you connect Gmail</h2><ul><li>Tollbane asks Google for one Gmail permission: sending. It can’t read, change or delete your email.</li>
+<li>It only sends an email you have approved, exactly as you saw it.</li><li>It keeps your Gmail address and Google’s permission key, and nothing else from Google. Disconnecting or erasing deletes both and tells Google to cancel the permission.</li>
+<li>Tollbane’s use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold, used for ads or used to train AI.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your Telegram ID, first name and username, so you can sign in.</li><li>The payments read from your statement: date, company and amount. The file itself isn’t kept.</li>
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>Messages go through Telegram.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web. Company replies may go there for a second check.</li>
-<li>A PDF that can’t be read the simple way also goes to Anthropic, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li></ul>
+<li>A PDF that can’t be read the simple way also goes to Anthropic, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
 <h2>Leaving</h2><p>“Erase everything” in Connections deletes it all straight away. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 
 
 # the front page --------------------------------------------------------------------------------------
 
-def landing(signed_in, bot_url, practice, closed):
+def landing(signed_in, bot_url, practice, closed, gmail=False):
     go = "/home" if signed_in else "/login"
     start = "Open Tollbane" if signed_in else "Start with Telegram"
     cta = f'<div class="wrapf g12" style="justify-content:center">{link(start, go, "big", dot=True)}{link("See what counts as proof", "#proof", "white big")}</div>'
@@ -449,7 +493,7 @@ def landing(signed_in, bot_url, practice, closed):
 {faq("Is it cancelling real subscriptions?", "Very soon. For now a made-up company replies, so you can try every step safely.") if practice else ""}
 {faq("Can it do anything without asking me?", "No. The approval lock is ordinary code. The AI can’t approve, send or cancel anything, and fees or offers can’t be approved at all.")}
 {faq("Do I have to connect my bank?", "No. You send a statement as a CSV or PDF. Tollbane never asks for a bank login.")}
-{faq("What about Gmail?", "Not yet. Google has to approve apps that read email, so for now Tollbane works from statements.")}
+{faq("Can it see my email?", "No. You can connect Gmail so it can send a request from your own address after you approve it. That permission is send-only." if gmail else "No. Soon you can connect Gmail so it can send a request from your own address after you approve it. That will be send-only.")}
 {faq("What if a company only takes calls?", "It can call for you. It says it’s an AI and that the call is recorded, then asks for a cancellation and a reference number.")}
 {faq("How do I leave Tollbane?", "One button in Connections. No call, no survey, no offers.")}</div></div></section>
 <section class="end"><div class="wrap col mid g30">{two("Stop paying for things", "you <em>don’t use.</em>", "xl", "h2")}<p class="lead">No password. No bank login. Just your Telegram.</p>{cta}</div></section></main>

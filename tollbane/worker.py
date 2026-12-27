@@ -1,6 +1,7 @@
 """Carries out approved jobs. Saves before and after every outside action, so a crash can't cause a repeat."""
 import hashlib
 import json
+import re
 from datetime import date, timedelta
 
 from . import checker, evidence, lock
@@ -8,10 +9,18 @@ from .db import iso
 from .leaks import GRACE
 from .services import ServiceError
 
+LISTEN_DAYS = 60
+
+
+def _tag(job):
+    """The code in our subject line. It is random, so one person's replies can never be taken for another's."""
+    return json.loads(job["payload"]).get("tag", "")
+
 
 class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
+        self.mail_down = False
 
     def recover(self):
         """On start-up: anything caught mid-send may or may not have gone out, so ask instead of repeating."""
@@ -73,13 +82,23 @@ class Worker:
             self.store.log(f"{job['route']} starting", "ok", payload.get("to", ""), job["sub_id"], job["id"])
         if job["route"] == "pack":
             return self._dispute(job)
+        if job["route"] == "own":                        # the owner has sent it themselves
+            self._set(job, "waiting")
+            sub = self.store.sub(job["sub_id"])
+            self._sub(sub["id"], status="waiting", route="own", requested_at=sub["requested_at"] or self.store.now())
+            return self.ui.started(self.store.job(job["id"]))
         try:
             if job["route"] == "email":
                 if not self.services.mail:
                     raise ServiceError("Email is not set up yet")
-                message_id, thread = self.services.mail.send(payload["to"], payload["subject"], payload["body"])
+                message_id, thread = self.services.mail.send(payload["to"], payload["subject"], payload["body"], payload.get("cc", ""))
                 self._set(job, "waiting", external_id=message_id, thread_id=thread)
                 self.store.log("email sent", "ok", f"{payload['to']}: {payload['subject']}", job["sub_id"], job["id"])
+            elif job["route"] == "gmail":
+                if not self.services.gmail:
+                    raise ServiceError("Gmail is not set up yet")
+                self._set(job, "waiting", external_id=self.services.gmail.send(payload))
+                self.store.log("email sent", "ok", f"From {payload['from']} to {payload['to']}: {payload['subject']}", job["sub_id"], job["id"])
             else:
                 if not self.services.phone:
                     raise ServiceError("Phone calls are not set up yet")
@@ -160,7 +179,10 @@ class Worker:
         self.settle(job["sub_id"], verdict, "company", job["id"])
 
     def _read_mail(self):
-        jobs = self.store.all("SELECT * FROM jobs WHERE route='email' AND status='waiting' ORDER BY id DESC")
+        # Companies often send "we got your email" first and the real answer later, so keep listening until it is proven.
+        jobs = self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id JOIN subscriptions s ON s.id=j.sub_id "
+                              "WHERE j.route IN ('email','own','gmail') AND j.status IN ('waiting','done','unknown') AND s.status IN ('waiting','not_proven') "
+                              "AND j.started_at>? ORDER BY j.id DESC", iso(self.store.clock() - timedelta(days=LISTEN_DAYS)))
         if not jobs or not self.services.mail:
             return
         try:
@@ -169,15 +191,25 @@ class Worker:
                 if self.store.one("SELECT 1 FROM proof WHERE external_id=?", m["id"]):
                     continue
                 job = next((j for j in jobs if (m["thread"] and m["thread"] == j["thread_id"])
-                            or f"[TB-{j['sub_id']}]" in m["subject"]), None)
-                if job and self.store.job(job["id"])["status"] == "waiting":
+                            or (_tag(j) and _tag(j) in m["subject"].upper())), None)
+                if job and self.store.sub(job["sub_id"])["status"] in ("waiting", "not_proven"):
                     self._judge_reply(job, m, self.services.mail.text(m["id"]))
+            self.mail_down = False
         except ServiceError as e:
-            self.store.log("inbox check failed", "error", str(e))
+            if not self.mail_down:                       # say it once, not every few seconds
+                self.store.log("inbox check failed", "error", str(e))
+            self.mail_down = True
 
     def _judge_reply(self, job, m, text):
-        contact = json.loads(self.store.one("SELECT payload FROM approvals WHERE id=?", job["approval_id"])["payload"])["to"]
-        verdict = checker.judge_email(text, m["from"], contact, self.services.ai)
+        contact, ours = json.loads(job["payload"])["to"], _tag(job)
+        # Our own code, quoted back to us, is not the company's reference number.
+        judged = re.sub(re.escape(ours), "", text, flags=re.I) if ours else text
+        asked = json.loads(job["payload"])
+        if job["route"] in ("own", "gmail") and not checker.same_company(m["from"], contact) and (
+                checker.address(m["from"]) in (asked["email"].lower(), asked.get("from"))
+                or (text.lstrip().startswith("Hello") and "so my assistant gets a copy" in text)):   # sent from another of their addresses
+            return self._from_owner(job, m, text, judged)
+        verdict = checker.judge_email(judged, m["from"], contact, self.services.ai)
         self.store.log("reply received", "ok", f"From {m['from']}", job["sub_id"], job["id"])
         self.save_proof(job["sub_id"], job["id"], "email", "email-reply", m["from"], text, verdict, external_id=m["id"])
         if not checker.same_company(m["from"], contact):
@@ -186,6 +218,22 @@ class Worker:
             return self.ui.pending(job, verdict)
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
+
+    def _from_owner(self, job, m, text, judged):
+        """Our copy of what the owner sent, or a reply they forwarded."""
+        reply = checker.forwarded(judged)
+        verdict = checker.judge_text(reply) if reply else checker.Verdict("supporting", "The copy of the email you sent.")
+        self.save_proof(job["sub_id"], job["id"], "own", "forwarded-reply" if reply else "sent-copy", m["from"] + (", forwarded by you" if reply else ""),
+                        reply or text, verdict, external_id=m["id"])
+        if m["thread"] and not self.store.job(job["id"])["thread_id"]:
+            self.store.run("UPDATE jobs SET thread_id=? WHERE id=?", m["thread"], job["id"])
+        if not reply:
+            return self.store.log("your email arrived", "ok", "I got the copy, so I can see what you sent.", job["sub_id"], job["id"])
+        if verdict.status != checker.PENDING:
+            self._set(job, "done", note=verdict.reason)
+            self.settle(job["sub_id"], verdict, "user", job["id"])
+        else:
+            self.ui.pending(job, verdict)
 
     def save_proof(self, sub_id, job_id, route, kind, source, text, verdict, external_id=None, file=None, digest=None):
         digest = digest or hashlib.sha256((text or "").encode()).hexdigest()
@@ -239,7 +287,7 @@ class Worker:
 
     def _nudge(self):
         cutoff = iso(self.store.clock() - timedelta(days=self.cfg.nudge_days))
-        for job in self.store.all("SELECT * FROM jobs WHERE status='waiting' AND nudged=0 AND started_at<=?", cutoff):
+        for job in self.store.all("SELECT j.* FROM jobs j JOIN subscriptions s ON s.id=j.sub_id WHERE j.status='waiting' AND s.status='waiting' AND nudged=0 AND started_at<=?", cutoff):
             self.store.run("UPDATE jobs SET nudged=1 WHERE id=?", job["id"])
             self.store.log("no reply yet", "waiting", f"{self.cfg.nudge_days} days", job["sub_id"], job["id"])
             self.ui.silent(job)

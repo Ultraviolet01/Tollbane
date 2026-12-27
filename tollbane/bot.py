@@ -1,6 +1,7 @@
 """The Telegram side: alerts, choices, approvals, Stop and receipts. Only the owner is ever answered."""
 import hashlib
 import re
+import secrets
 import shutil
 from datetime import date, timedelta
 from html import escape as e
@@ -22,6 +23,12 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 def b(text, data):
     return {"text": text, "callback_data": data}
+
+
+def other_address(payload):
+    if payload["route"] != "gmail" or payload["from"] == payload["email"].lower():
+        return ""
+    return f"\n\n⚠️ This leaves from {e(payload['from'])}, but your account email is {e(payload['email'])}. They may refuse."
 
 
 class Bot:
@@ -198,13 +205,25 @@ class Bot:
             return self.say(f"How does <b>{e(sub['company'])}</b> take cancellations?\n"
                             + ("I looked, but their own site didn't show me a contact I can trust." if self.services.ai
                                else "Their help page usually says.") + " I won't guess an address.",
-                            [[b("✉️ Email", f"route:{sub['id']}:email"), b("📞 Phone", f"route:{sub['id']}:phone")], by_hand])
+                            [[b(label, f"route:{sub['id']}:{k}")] for k, label in self.routes()] + [by_hand])
         lines = [f"{icon} {e(known[k])}" for icon, k in (("✉️", "email"), ("📞", "phone"), ("🌐 Cancel page:", "cancel_url")) if known[k]]
         if known["added_by"] == "web":
             lines += ([f"From {e(known['url'])}"] if known["url"] else []) + ["\n<b>Please check it's the right company.</b>"]
-        routes = [b(label, f"route:{sub['id']}:{k}") for label, k in (("✉️ Email", "email"), ("📞 Phone", "phone")) if known[k]]
+        routes = [b(label, f"route:{sub['id']}:{k}") for k, label in self.routes() if known["email" if k in ("own", "gmail") else k]]
         self.say(f"Here's how to reach <b>{e(sub['company'])}</b>:\n" + "\n".join(lines),
                  ([routes] if routes else []) + [by_hand, [b("✏️ Use a different contact", f"other:{sub['id']}")]])
+
+    def routes(self):
+        """The ways to ask that work right now, best first."""
+        if self.cfg.practice:
+            return [("email", "✉️ Email"), ("phone", "📞 Phone")]
+        send = self.cfg.may_send
+        return (([("gmail", "✉️ Send from my Gmail")] if self.services.gmail and self.services.gmail.address else []) + [("own", "✉️ Email from my address")] + ([("email", "✉️ Email from Tollbane's address")] if send and self.services.mail else [])
+                + ([("phone", "📞 Phone")] if send and self.services.phone else []))
+
+    def by_email(self):
+        """The best way to email a company from the owner's side."""
+        return self.routes()[0][0]
 
     def company(self, sub):
         return self.store.one("SELECT * FROM companies WHERE company_key=?", sub["company_key"])
@@ -230,14 +249,14 @@ class Bot:
                   f"from {e(sub['company'])}'s official site.")
 
     def _route(self, sub, route):
-        if route not in ("email", "phone"):
+        if route not in dict(self.routes()):
             return
-        known = self.company(sub)
-        if known and known[route]:
-            return self._propose(sub, "cancel", route, known[route])
+        known, field = self.company(sub), "email" if route in ("own", "gmail") else route
+        if known and known[field]:
+            return self._propose(sub, "cancel", route, known[field])
         if self.cfg.practice:
             return self._propose(sub, "cancel", route, self.remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100"))
-        self._ask(f"contact_{route}", sub["id"], f"Send me the {'email address' if route == 'email' else 'phone number, starting with + and the country code'} "
+        self._ask(f"contact_{route}", sub["id"], f"Send me the {'email address' if field == 'email' else 'phone number, starting with + and the country code'} "
                   f"from {e(sub['company'])}'s official site.")
 
     def remember(self, sub, route, value):
@@ -251,30 +270,42 @@ class Bot:
         who = self.store.get("profile")
         payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": who["email"],
                    "cents": sub["cents"], "currency": sub["currency"]}
-        if route == "email":
+        if route in ("email", "own", "gmail"):
+            tag = "TB-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
+            inbox = self.cfg.agentmail_inbox if route in ("own", "gmail") and self.services.mail else ""
+            payload |= {"tag": tag, **({"cc": inbox} if inbox else {}), **({"from": self.services.gmail.address} if route == "gmail" else {})}
             follow = action == "followup"
-            payload["subject"] = (f"Written confirmation needed: {sub['company']} cancellation [TB-{sub['id']}]" if follow
-                                  else f"Please cancel my {sub['company']} subscription [TB-{sub['id']}]")
+            payload["subject"] = (f"Written confirmation needed: {sub['company']} cancellation [{tag}]" if follow
+                                  else f"Please cancel my {sub['company']} subscription [{tag}]")
             payload["body"] = (
                 f"Hello,\n\n" + (f"I asked you to cancel my {sub['company']} subscription. The answer didn't clearly confirm it.\n\n" if follow
                                  else f"Please cancel my {sub['company']} subscription and stop all future charges.\n\n")
                 + f"Name: {who['name']}\nAccount email: {who['email']}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
                 "2. A reference number\n3. The date it ends\n\nI don't want a pause, a discount or a different plan. If there is a fee, "
-                "please tell me before doing anything.\n\nThis was sent by an automated assistant with my approval.\n\n" + who["name"])
+                "please tell me before doing anything.\n\n"
+                + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "")
+                + who["name"])
         return lock.propose(self.store, self.cfg, sub["id"], action, payload), payload
 
     def _propose(self, sub, action, route, to):
         a, payload = self.draft(sub, action, route, to)
         price = money(sub["cents"], sub["currency"])
-        if route == "email":
-            card = f"<b>To:</b> {e(to)}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>"
+        if route == "own":
+            copy = f"\n<b>Cc:</b> <code>{e(payload['cc'])}</code>" if payload.get("cc") else ""
+            return self.say(f"✉️ <b>Send this from {e(payload['email'])}</b>\nCompanies trust the email that's on your account. Tap each part to copy it.\n\n"
+                            f"<b>To:</b> <code>{e(to)}</code>{copy}\n<b>Subject:</b> <code>{e(payload['subject'])}</code>\n\n<pre>{e(payload['body'])}</pre>",
+                            [[b("✅ I've sent it", f"ok:{a['id']}:{a['nonce']}"), b("✖️ Not now", f"no:{a['id']}:{a['nonce']}")]])
+        if route in ("email", "gmail"):
+            sender = f"<b>From:</b> {e(payload['from'])}\n" if route == "gmail" else ""
+            cc = f"\n<b>Cc:</b> {e(payload['cc'])}" if payload.get("cc") else ""
+            card = f"{sender}<b>To:</b> {e(to)}{cc}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>{other_address(payload)}"
         else:
             card = (f"<b>Call:</b> {e(to)}\nI'll say I'm an AI and that the call is recorded, give your name and account email, and ask to cancel. "
                     f"I'll hang up after {self.cfg.max_call_seconds // 60} minutes. If nobody answers I'll try up to {self.cfg.max_call_attempts} times.")
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
-        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{'Follow up with' if action == 'followup' else 'Cancel'} <b>{e(sub['company'])}</b> ({price}) by {route}.\n\n{card}\n\n"
+        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{'Follow up with' if action == 'followup' else 'Cancel'} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
                  "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
     def _decide(self, kind, approval_id, nonce, mid):
@@ -286,13 +317,15 @@ class Bot:
         self.store.run("UPDATE jobs SET message_id=? WHERE id=?", mid, job_id)
         if job["route"] == "pack":
             return self._edit(mid, "✅ Approved. Preparing the dispute pack…")
-        what = "Sending the email" if job["route"] == "email" else "Calling"
+        if job["route"] == "own":
+            return self._edit(mid, "✅ Good. I'll keep track of it.")
+        what = "Sending the email" if job["route"] in ("email", "gmail") else "Calling"
         self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
 
     def _follow(self, sub):
         known = self.company(sub)
         if known and known["email"]:
-            return self._propose(sub, "followup", "email", known["email"])
+            return self._propose(sub, "followup", self.by_email(), known["email"])
         if self.cfg.practice:
             return self._propose(sub, "followup", "email", self.remember(sub, "email", "support@practice-company.example"))
         self._ask("follow_email", sub["id"], f"Send me {e(sub['company'])}'s support email address, from its official site.")
@@ -365,19 +398,24 @@ class Bot:
             self.store.put("pending", {})
             return self.take_reply(sub, text)
         if kind == "contact_any" and sub:
-            kind = "contact_email" if "@" in text else "contact_phone"
-        if kind in ("contact_email", "follow_email") and sub:
+            kind = ("contact_email" if self.cfg.practice else "contact_own") if "@" in text else "contact_phone"
+        if kind in ("contact_email", "contact_own", "follow_email") and sub:
             m = EMAIL.fullmatch(text)
             if not m:
                 return self.say("That doesn't look like one email address. Try again, or /help.")
             self.store.put("pending", {})
-            return self._propose(sub, "followup" if kind == "follow_email" else "cancel", "email", self.remember(sub, "email", text.lower()))
+            self.remember(sub, "email", text.lower())
+            route = "email" if kind == "contact_email" else self.by_email()
+            return self._propose(sub, "followup" if kind == "follow_email" else "cancel", route, text.lower())
         if kind == "contact_phone" and sub:
             number = re.sub(r"[\s().-]", "", text)
             if not re.fullmatch(r"\+[1-9]\d{7,14}", number):
                 return self.say("Please include + and the country code, like +15555550100.")
             self.store.put("pending", {})
-            return self._propose(sub, "cancel", "phone", self.remember(sub, "phone", number))
+            self.remember(sub, "phone", number)
+            if "phone" not in dict(self.routes()):
+                return self.say("Saved, but I can't make calls yet. An email address works best.", [[b("✏️ Add their email", f"other:{sub['id']}")]])
+            return self._propose(sub, "cancel", "phone", number)
         self.say(HELP)
 
     def take_reply(self, sub, text):
@@ -473,6 +511,8 @@ class Bot:
         self.say("🗑 Done. I've erased everything I had saved.")
 
     def wipe(self):
+        if self.services.gmail:
+            self.services.gmail.disconnect()
         for folder in ("proof", "evidence"):
             shutil.rmtree(self.cfg.data_dir / folder, ignore_errors=True)
         self.store.erase()
@@ -484,6 +524,12 @@ class Bot:
         return e(self.store.sub(job["sub_id"])["company"])
 
     def started(self, job):
+        if job["route"] in ("own", "gmail"):
+            if job["route"] == "gmail" and job["message_id"]:
+                self._edit(job["message_id"], f"✉️ Email sent to <b>{self._name(job)}</b> from your Gmail.\n<b>Sent doesn't mean cancelled yet.</b>")
+            inbox = self.services.mail and self.cfg.agentmail_inbox
+            return self.say(f"👀 I'm waiting for <b>{self._name(job)}</b> to answer.\n" + (f"If they reply only to you, forward it to <code>{e(inbox)}</code>, or paste it here." if inbox
+                            else "When they reply, paste it here and I'll check it."), [[b("Paste their reply", f"paste:{job['sub_id']}")]])
         text = (f"✉️ Email sent to <b>{self._name(job)}</b>. I'm waiting for the reply.\n<b>Sent doesn't mean cancelled yet.</b>" if job["route"] == "email"
                 else f"📞 Calling <b>{self._name(job)}</b> now.")
         rows = [[b("🛑 Stop the call", f"stop:{job['id']}")]] if job["route"] == "phone" else None
