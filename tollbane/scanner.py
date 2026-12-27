@@ -14,7 +14,7 @@ WORDS = "receipt invoice payment paid subscription renew renewal renews renewed 
 LOOK = "{" + " ".join(f"subject:{w}" for w in WORDS) + ' "next billing date" "auto-renew" "your subscription"}'
 DAYS, MOST, BATCH, LETTERS = 400, 400, 20, 2500
 MONEY = re.compile(r"(?:[$£€₦]|\b[A-Z]{3}\b)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:[$£€₦]|\b(?:USD|GBP|EUR|NGN|CAD|AUD|INR|ZAR|KES|GHS)\b)")
-WEEK, RETRY = timedelta(days=7), timedelta(days=1)
+AGAIN = {"done": timedelta(days=7), "failed": timedelta(days=1), "stopped": timedelta(minutes=2)}
 AT_ONCE = threading.Semaphore(3)                          # scans running at the same time, for everybody together
 SAME = 4                                                  # days between a receipt and the same charge on a statement
 
@@ -40,7 +40,7 @@ class Scanner:
         last = self.state
         if not last or last["state"] == "running" or not self.store.get("weekly", True):
             return False                                  # the very first look starts when Gmail is connected
-        if last["at"] <= iso(self.store.clock() - (WEEK if last["state"] == "done" else RETRY)):
+        if last["at"] <= iso(self.store.clock() - AGAIN[last["state"]]):
             return True
         # Something was cancelled: look right after the day it would have been charged.
         today = self.store.now()[:10]
@@ -55,7 +55,7 @@ class Scanner:
         last = self.state
         if last.get("state") != "done" or not self.store.get("weekly", True):
             return None
-        return (datetime.strptime(last["at"], "%Y-%m-%dT%H:%M:%SZ") + WEEK).date()
+        return (datetime.strptime(last["at"], "%Y-%m-%dT%H:%M:%SZ") + AGAIN["done"]).date()
 
     def start(self, background=True, alone=False):
         """Returns False if there is nothing to scan with, or a scan is already running."""
@@ -86,7 +86,7 @@ class Scanner:
 
     def _scan(self):
         gmail = self.services.gmail
-        ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST)
+        ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST, patient=True)
         seen = {r["id"] for r in self.store.all("SELECT id FROM mail_seen")}
         ids = [i for i in ids if i not in seen]
         self._put(total=len(ids))
@@ -100,7 +100,7 @@ class Scanner:
         for got in gmail.read_many(ids, one_more):
             if isinstance(got, ServiceError):
                 unread += 1
-                if got.code in (0, 401, 403) and unread > 10:
+                if got.slow or got.code in (0, 401, 403) and unread > 10:
                     raise got                             # Gmail is not answering, so stop asking
                 continue
             if not MONEY.search(got["subject"] + " " + got["text"]):

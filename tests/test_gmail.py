@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 from test_web import ADA, BEN, OWNER, Browser, Telegram, sign_in, with_phone
-from tollbane import lock, web
+from tollbane import gmail, lock, web
 from tollbane.ai import AIError
 from tollbane.config import Config
 from tollbane.demo import SAMPLE
@@ -26,7 +26,9 @@ b64 = lambda t: base64.urlsafe_b64encode(t.encode()).decode().rstrip("=")
 
 
 @pytest.fixture
-def google(clock):
+def google(clock, monkeypatch):
+    monkeypatch.setattr(gmail, "PACE", 0)
+    monkeypatch.setattr(gmail, "WAITS", (0.01, 0.01))
     class H(BaseHTTPRequestHandler):
         def go(self):
             body = self.rfile.read(int(self.headers["Content-Length"] or 0))
@@ -58,6 +60,9 @@ def google(clock):
                 part = {"mimeType": m["kind"], "body": {"data": b64(m["text"])}}
                 out = {"id": m["id"], "threadId": m["thread"], "internalDate": str(m["at"] * 1000),
                        "payload": {"mimeType": "multipart/alternative", "headers": [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}], "parts": [part]}}
+            if self.command == "GET" and H.too_fast:
+                H.too_fast.pop()
+                code, out = 403, {"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded"}]}}
             data = json.dumps(out).encode()
             self.send_response(code)
             self.send_header("Content-Length", str(len(data)))
@@ -68,6 +73,7 @@ def google(clock):
         def log_message(self, *_):
             pass
     H.tokens, H.revoked, H.sent, H.box, H.searches, H.opened = [], [], [], [], [], []
+    H.too_fast = []
     H.who, H.scope, H.refresh, H.sending, H.lasting = "ada@gmail.com", f"openid email profile {READ} {SEND}", 200, 200, True
 
     def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain"):
@@ -632,3 +638,74 @@ def test_waking_up_from_outside(house, google, monkeypatch):
     with urllib.request.urlopen(f"http://127.0.0.1:{s.server_port}/wake") as r:
         assert r.status == 200 and r.read() == b"ok"
     s.shutdown()
+
+
+def test_the_background_work_survives_a_hanging_command(house, google, monkeypatch):
+    """Seen on the real Sprite: it fell asleep during `sprite-env keep-awake`, and the worker never came back."""
+    import subprocess
+    from types import SimpleNamespace
+    from tollbane import app as main
+    asked = []
+
+    def run(words, **_):
+        asked.append(words[1])
+        if len(asked) == 1:
+            raise subprocess.TimeoutExpired(words, 10)
+        return SimpleNamespace(returncode=1, stdout=json.dumps({"sprite_url": "http://127.0.0.1:9"}).encode())
+    monkeypatch.setattr(main.shutil, "which", lambda _: "sprite-env")
+    monkeypatch.setattr(main.subprocess, "run", run)
+    monkeypatch.setattr(house, "held", SimpleNamespace(clear=lambda: None, wait=lambda s: None))
+    monkeypatch.setattr(main, "_has_keep_awake", True)
+    for _ in range(3):
+        monkeypatch.setattr(main, "_awake_until", 0)
+        main.keep_awake(house)
+    assert asked == ["keep-awake", "info", "keep-awake", "info", "info"]     # it asks again after hanging, and stops once it knows
+    ticks = []
+
+    def tick():
+        ticks.append(1)
+        if len(ticks) > 2:
+            raise SystemExit
+        raise RuntimeError("anything")
+    monkeypatch.setattr(house.owner, "tick", tick)
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    with pytest.raises(SystemExit):
+        house.owner.ticker()
+    assert len(ticks) == 3
+
+
+def test_an_interrupted_scan_carries_on_by_itself(house, google, clock):
+    google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 3)
+    with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    app.store.run("DELETE FROM charges")
+    app.store.run("DELETE FROM mail_seen")
+    app.store.put("scan", {**app.store.get("scan"), "state": "running", "at": app.store.now()})   # as a restart leaves it
+    house.tick()
+    assert app.bot.scanner.state["state"] == "stopped"
+    clock.forward(minutes=3)
+    house.tick()
+    finish_scan(house, app)
+    assert app.store.one("SELECT 1 FROM charges") and app.bot.scanner.state["state"] == "done"
+
+
+def test_people_are_told_about_googles_warning(house, google):
+    b = Browser(house).get("/login")
+    assert "Google hasn’t verified this app" in b.text and "Back to safety" in b.text
+    assert "Google hasn’t verified this app" in sign_in(house, ADA).text
+
+
+def test_the_scan_slows_down_when_google_asks(house, google, clock):
+    """Seen with a real Gmail: Google answers 403 after about 300 emails in a minute."""
+    for n in range(8):
+        google.arrive("Netflix <info@netflix.com>", "Your receipt", "Netflix charged you $15.99 monthly", 3 + 30 * n)
+    google.too_fast = [1, 1]
+    with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    assert app.bot.scanner.state["state"] == "done" and not app.bot.scanner.state["note"]
+    assert app.store.one("SELECT count(*) AS n FROM charges")["n"] == 8
+    google.too_fast = [1] * 1000
+    app.bot.scanner.start(background=False)
+    assert app.bot.scanner.state["state"] == "failed" and "slow down" in app.bot.scanner.state["note"]

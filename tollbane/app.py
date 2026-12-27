@@ -80,9 +80,12 @@ class Tollbane:
 
     def ticker(self):
         while True:
-            self.tick()
-            if self.busy():
-                keep_awake(self.home)
+            try:
+                self.tick()
+                if self.busy():
+                    keep_awake(self.home)
+            except Exception as err:                     # this loop does all the background work, so it must never end
+                print(f"ticker: {type(err).__name__}: {err}", file=sys.stderr)
             time.sleep(3)
 
     def start(self):
@@ -93,21 +96,34 @@ class Tollbane:
 
 
 _awake_until = 0
+_has_keep_awake = True                                   # until the Sprite says otherwise
+
+
+def _sprite_env(*words):
+    """The command can hang if the Sprite falls asleep in the middle of it."""
+    try:
+        return subprocess.run(["sprite-env", *words], capture_output=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
 
 
 def keep_awake(app):
     """A Sprite sleeps when idle; ask it to stay up while an approved job is running."""
-    global _awake_until
+    global _awake_until, _has_keep_awake
     if time.time() < _awake_until or not shutil.which("sprite-env"):
         return
     _awake_until = time.time() + 40                      # renewed before the 60 second request below ends
-    if subprocess.run(["sprite-env", "keep-awake", "--for", "5m"], capture_output=True, timeout=10).returncode == 0:
-        _awake_until = time.time() + 240
-        return
+    if _has_keep_awake:
+        done = _sprite_env("keep-awake", "--for", "5m")
+        if done and done.returncode == 0:
+            _awake_until = time.time() + 240
+            return
+        _has_keep_awake = done is None                   # it hung, so ask again next time; or it doesn't know the command
     # Older Sprites have no keep-awake, but they stay up while a request is open. So we open one to ourselves.
     try:
-        address = json.loads(subprocess.run(["sprite-env", "info"], capture_output=True, timeout=10).stdout)["sprite_url"]
-    except (ValueError, KeyError):
+        address = json.loads(_sprite_env("info").stdout)["sprite_url"]
+    except (ValueError, KeyError, AttributeError):
+        _awake_until = 0                                 # try again in a moment
         return
     app.held.clear()
     threading.Thread(target=_hold, args=(address, app.cfg.webhook_secret), daemon=True).start()
@@ -166,7 +182,7 @@ def server(app, port=8080):
             except Exception as err:                     # one bad page must not take the rest down
                 print(f"website crashed: {type(err).__name__}: {err}", file=sys.stderr)
                 r = web.page("Something went wrong", web.pages.message("Something", "went wrong.", "Nothing was sent or repeated. Please try again."), 500)
-            if method == "POST" and app.busy():          # before we answer, or the Sprite may sleep first
+            if app.busy():                               # before we answer, or the Sprite may sleep first
                 keep_awake(app)
             self.send_response(r.code)
             for name, value in r.headers.items():

@@ -1,4 +1,5 @@
 """Everything outside Tollbane. On a Sprite these URLs are connector addresses, so no key is held here."""
+import http.client
 import json
 import mimetypes
 import re
@@ -12,11 +13,12 @@ from urllib.parse import quote, urlencode
 
 
 class ServiceError(Exception):
-    """sent_maybe is True when the request may have gone through, so it must not be repeated blindly."""
+    """sent_maybe is True when the request may have gone through, so it must not be repeated blindly.
+    slow is True when they only asked us to slow down."""
 
-    def __init__(self, message, sent_maybe=False, code=0):
+    def __init__(self, message, sent_maybe=False, code=0, slow=False):
         super().__init__(message)
-        self.sent_maybe, self.code = sent_maybe, code
+        self.sent_maybe, self.code, self.slow = sent_maybe, code, slow
 
 
 def call(service, method, url, body=None, headers=None, data=None, timeout=30, raw=False):
@@ -29,8 +31,12 @@ def call(service, method, url, body=None, headers=None, data=None, timeout=30, r
         with urllib.request.urlopen(req, timeout=timeout) as r:
             out = r.read()
     except urllib.error.HTTPError as e:
+        try:
+            slow = e.code == 429 or e.code == 403 and bool(re.search(rb"rate_?limit", e.read(), re.I))    # Google says it with 403
+        except (OSError, http.client.HTTPException):
+            slow = False
         # Never put the URL in the message: a direct Telegram URL contains its token.
-        raise ServiceError(f"{service} answered with error {e.code}", sent_maybe=e.code >= 500, code=e.code) from None
+        raise ServiceError(f"{service} answered with error {e.code}", sent_maybe=e.code >= 500, code=e.code, slow=slow) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         refused = isinstance(getattr(e, "reason", None), ConnectionRefusedError)
         raise ServiceError(f"{service} did not answer", sent_maybe=not refused) from None

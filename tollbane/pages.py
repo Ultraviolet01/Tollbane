@@ -140,12 +140,17 @@ def head(first, second, text=""):
 
 # signing in ------------------------------------------------------------------------------------------
 
+WARNING = f'''<details class="heads"><summary>Google will show a warning. Here’s why</summary><div class="col g12"><p>You’ll see “Google hasn’t verified this app”. Tollbane is new, and Google hasn’t reviewed it yet. Google shows this for every app it hasn’t reviewed.</p>
+<p><strong>If you’re happy to go on:</strong> press Advanced, then “Go to Tollbane” or the site’s address, and tick both boxes.</p>
+<p><strong>If you’re not sure:</strong> choose “Back to safety”. <a href="/privacy">See how your data is used</a> first. You can disconnect at any time in Settings, or in your <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google account</a>.</p></div></details>'''
+
+
 def choose(closed, practice):
     """The front door: Google, which also connects Gmail, or Telegram."""
     note = "<p class='note center'>Tollbane is being tested, so only invited people can sign in for now.</p>" if closed else ""
     soon = " Real cancelling is coming soon. For now, a made-up company replies." if practice else ""
     return flow(0, head("Let’s find what", "you’re still paying for.", "Connect your Gmail and you’re in. There’s no account to make.")
-                + f'''<div class="card pad">{google_button("Connect Gmail")}<p class="s center">{READS}</p>
+                + f'''<div class="card pad">{google_button("Connect Gmail")}<p class="s center">{READS}</p>{WARNING}
 <div class="or">or</div>{link("Continue with Telegram", "/login?with=telegram", "white big full", dot=True)}<p class="s center">You’ll connect Gmail in the next step.</p></div>{note}
 <p class="p center">No password. No bank login.{soon} <a href="/privacy">How your data is used</a></p>''')
 
@@ -153,7 +158,7 @@ def choose(closed, practice):
 def connect(token):
     """Someone who came in with Telegram still needs Gmail."""
     return flow(0, head("One more step:", "your Gmail.", "It’s how Tollbane finds what you pay for, and how it writes to companies as you.")
-                + f'''<div class="card pad">{google_button("Connect Gmail")}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
+                + f'''<div class="card pad">{google_button("Connect Gmail")}{WARNING}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
 <li class="row g12">{icon("check", 21)}<span>Sends an email only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Can’t change or delete your email</span></li></ul></div>
 <div class="wrapf g12" style="justify-content:center">{press("Sign out", "/logout", token, "text")}{link("Erase my account", "/erase", "text")}</div>''')
 

@@ -12,12 +12,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from email.utils import formataddr
+from functools import partial
 from urllib.parse import quote, urlencode
 
 from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
 SEND = "https://www.googleapis.com/auth/gmail.send"
+PACE = 0.25                                               # seconds between two emails. Google allows about 300 a minute for each person
+WAITS = (10, 20, 40)                                      # Google counts by the minute, so this is long enough
 
 
 class Google:
@@ -109,13 +112,28 @@ class Gmail:
     def _get(self, path, **query):
         return call("Gmail", "GET", f"{self.cfg.gmail_url}/gmail/v1/users/me/{path}?{urlencode(query, doseq=True)}", headers=self._headers())
 
+    def _patiently(self, ask):
+        """For the scan, which has time: waits when Google says it is going too fast."""
+        for wait in WAITS:
+            try:
+                return ask()
+            except ServiceError as err:
+                if not err.slow:
+                    raise
+                time.sleep(wait)
+        try:
+            return ask()
+        except ServiceError as err:
+            raise ServiceError("Gmail asked Tollbane to slow down. Please try again in a few minutes", code=err.code, slow=True) if err.slow else err from None
+
     # reading ------------------------------------------------------------------
 
-    def search(self, query, limit):
+    def search(self, query, limit, patient=False):
         """Message ids, newest first."""
         ids, page = [], ""
         while len(ids) < limit:
-            got = self._get("messages", q=query, maxResults=min(100, limit - len(ids)), **({"pageToken": page} if page else {}))
+            ask = partial(self._get, "messages", q=query, maxResults=min(100, limit - len(ids)), **({"pageToken": page} if page else {}))
+            got = self._patiently(ask) if patient else ask()
             ids += [m["id"] for m in got.get("messages", [])]
             page = got.get("nextPageToken")
             if not page:
@@ -130,9 +148,13 @@ class Gmail:
 
     def read_many(self, ids, done=lambda: None):
         """Yields the messages it could read, a few at a time."""
+        gate = threading.Lock()
+
         def one(i):
+            with gate:
+                time.sleep(PACE)
             try:
-                return self.read(i)
+                return self._patiently(partial(self.read, i))
             except ServiceError as err:
                 return err
         with ThreadPoolExecutor(6) as pool:
