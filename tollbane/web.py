@@ -22,7 +22,7 @@ VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[
 SESSION, SIGNIN, GOOGLE = "__Host-tollbane", "__Host-signin", "__Host-google"
 MAX_FILE, MAX_FORM = 15_000_000, 200_000
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'; "
                                "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     "Strict-Transport-Security": "max-age=31536000", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin",
     "Cache-Control": "no-store"}
@@ -175,7 +175,7 @@ class Room:
     ROUTES = [(m, re.compile(p + r"\Z"), n) for m, p, n in (
         ("GET", "/start", "begin"), ("GET", "/home", "home"), ("GET", "/add", "add"), ("GET", "/found", "found"), ("GET", "/account", "account"),
         ("POST", "/account", "save_account"), ("POST", "/statement", "statement"),
-        ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"),
+        ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
@@ -215,7 +215,7 @@ class Room:
             with self.me.turn:                            # one thing at a time, shared with the chat and the worker
                 try:
                     if path.startswith("/sub/"):
-                        args = [self.store.sub(args[0])]
+                        args[0] = self.store.sub(args[0])
                         if not args[0]:
                             return missing()
                     if path.startswith("/spot/"):
@@ -481,9 +481,39 @@ class Room:
             body = pages.kept(sub, "", self.token)
         else:
             return self.reach(sub)
+        body += "" if live else pages.talk(sub, self._talk(sub), self.store.all("SELECT * FROM activity WHERE sub_id=? ORDER BY id", sub["id"]))
         if watching:
             body = f'<div class="col" style="gap:26px" data-watch="/sub/{sub["id"]}/state" data-mark="{self._mark(sub)}">{body}</div>'
         return self.inside("Overview", name, body)
+
+    def _talk(self, sub):
+        """Everything said to the company and by it, oldest first."""
+        out, sent = [], set()
+        for j in self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id WHERE j.sub_id=? AND j.route IN ('email','gmail','own') AND j.started_at IS NOT NULL "
+                                "AND j.status IN ('waiting','done','unknown') ORDER BY j.id", sub["id"]):
+            sent.add(j["id"])
+            out.append({"at": j["started_at"], "kind": "sent", "who": {"gmail": "Sent from your Gmail", "own": "You sent"}.get(j["route"], "Tollbane sent"), **json.loads(j["payload"])})
+        proof = self.store.all("SELECT * FROM proof WHERE sub_id=? ORDER BY id", sub["id"])
+        extra = {(p["job_id"], p["kind"]): p for p in proof}
+        for p in proof:
+            if p["kind"] in ("second-transcript", "recording") or p["kind"] == "sent-copy" and p["job_id"] in sent:
+                continue
+            out.append({**dict(p), "second": extra.get((p["job_id"], "second-transcript")), "recording": extra.get((p["job_id"], "recording"))} if p["kind"] == "call-transcript" else dict(p))
+        return sorted(out, key=lambda x: x["at"])
+
+    def recording(self, sub, proof_id):
+        """The sound of a call. Phones ask for it in pieces."""
+        row = self.store.one("SELECT file FROM proof WHERE id=? AND sub_id=? AND kind='recording'", proof_id, sub["id"])
+        path = self.cfg.data_dir / row["file"] if row else None
+        if not path or not path.is_file():
+            return missing()
+        sound, part = path.read_bytes(), re.fullmatch(r"bytes=(\d{0,12})-(\d{0,12})", self.headers.get("Range", ""))
+        if not part or not any(part.groups()):
+            return Reply(sound, 200, "audio/wav", Accept_Ranges="bytes")
+        first, last = (int(part[1]), min(int(part[2] or len(sound)), len(sound) - 1)) if part[1] else (max(0, len(sound) - int(part[2])), len(sound) - 1)
+        if first > last:
+            return Reply(b"", 416, "audio/wav", Content_Range=f"bytes */{len(sound)}")
+        return Reply(sound[first:last + 1], 206, "audio/wav", Accept_Ranges="bytes", Content_Range=f"bytes {first}-{last}/{len(sound)}")
 
     def _checks(self, proof):
         if proof["kind"] == "call-transcript":

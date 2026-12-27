@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from urllib.parse import quote, urlencode
 
@@ -226,11 +227,19 @@ class Vapi:
     def status(self, call_id):
         c = call("Vapi", "GET", f"{self.url}/call/{quote(call_id, safe='')}")
         artifact, reason = c.get("artifact") or {}, c.get("endedReason") or ""
-        return {"ended": c.get("status") == "ended", "reason": reason,
-                "reached": not any(w in reason for w in self.NOBODY),
+        reached = not any(w in reason for w in self.NOBODY)
+        late = datetime.now(timezone.utc) - timedelta(seconds=90)      # the words and the recording can take a moment
+        early = reached and bool(c.get("endedAt")) and c["endedAt"] > late.isoformat() and not (artifact.get("transcript") and artifact.get("presignedMonoUrl"))
+        return {"ended": c.get("status") == "ended" and not early, "reason": reason,
+                "whole": artifact.get("presignedMonoUrl") or "",         # both voices, to keep
+                "reached": reached,
                 "transcript": artifact.get("transcript") or "", # Only the company's side if we can get it, so our own voice can never count as their answer.
                 "recording": next((artifact[k] for k in ("presignedCustomerUrl", "presignedMonoUrl", "recordingUrl") if artifact.get(k)), ""),
                 "control": (c.get("monitor") or {}).get("controlUrl") or ""}
+
+    def sound(self, url):
+        """The recording itself. The link stops working after a while."""
+        return call("Vapi", "GET", url, raw=True, timeout=60)
 
     def stop(self, call_id):
         control = self.status(call_id)["control"]

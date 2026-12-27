@@ -155,6 +155,18 @@ def judge_email(text, sender, contact, ai=None):
     return _doubt(judge_text(text), text, ai)
 
 
+def turns(transcript):
+    """A call as [(was it us, words)], for people to read. The proof itself stays as it came."""
+    out = []
+    for ln in transcript.splitlines():
+        m = re.match(r"\s*(AI|Assistant|Bot|User|Customer|Agent|Company)\s*:\s*(.*)", ln, re.I)
+        if m:
+            out.append((m[1].lower() in ("ai", "assistant", "bot"), m[2]))
+        elif ln.strip():
+            out.append((out[-1][0], out.pop()[1] + " " + ln.strip()) if out else (False, ln.strip()))
+    return out
+
+
 def company_side(transcript):
     """Only the company's words count. What our own voice AI said is not evidence."""
     lines, keep, labelled = [], False, False

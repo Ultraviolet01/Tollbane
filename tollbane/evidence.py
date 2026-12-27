@@ -6,7 +6,11 @@ import zipfile
 from datetime import date, timedelta
 from html import escape
 
+from . import checker
 from .leaks import GRACE, money, price
+
+NAMES = {"call-transcript": "The phone call", "second-transcript": "The same call, written down separately to check it", "recording": "Recording of the call", "email-reply": "Their email", "forwarded-reply": "Their email, forwarded",
+         "sent-copy": "The email that was sent", "pasted-text": "Their words, pasted", "screenshot": "Screenshot"}
 
 STYLE = ("body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#1d1d1f}"
          "h1{font-size:28px}table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:8px;"
@@ -47,8 +51,11 @@ def build(store, cfg, sub_id, letter=None):
     files["approvals.json"] = json.dumps(approvals, indent=2).encode()
     lines = "".join(f"<tr><td>{escape(t['at'][:16].replace('T', ' '))}</td><td>{escape(t['action'])}</td>"
                     f"<td>{escape(t['result'])}</td><td>{escape(t['detail'])}</td></tr>" for t in timeline)
-    said = "".join(f"<h3>{escape(p['kind'])}, {escape(p['at'][:16].replace('T', ' '))}</h3><p>{escape(p['reason'])}</p>"
-                   f"<pre>{escape(p['text'] or 'See the attached file.')}</pre>" for p in proof)
+    talk = lambda p: "".join(f"<p><b>{'Tollbane' if ours else escape(sub['company'])}:</b> {escape(words)}</p>" for ours, words in checker.turns(p["text"]))
+    said = "".join(f"<h3>{escape(NAMES.get(p['kind'], p['kind']))}, {escape(p['at'][:16].replace('T', ' '))}</h3><p>{escape(p['reason'])}</p>"
+                   + (talk(p) if p["kind"] == "call-transcript" else f"<pre>{escape(p['text'] or 'See the attached file.')}</pre>") for p in proof)
+    asked = "".join(f"<h3>{escape(a['payload']['subject'])}, {escape((a['used_at'] or a['approved_at'])[:16].replace('T', ' '))}</h3><p>To {escape(a['payload']['to'])}</p><pre>{escape(a['payload']['body'])}</pre>"
+                    for a in approvals if a["used_at"] and a["payload"].get("body"))
     files["receipt.html"] = (
         f"<!doctype html><html lang='en'><meta charset='utf-8'><title>Tollbane receipt</title><style>{STYLE}</style>"
         f"<h1>{escape(sub['company'])}: {escape(outcome(store, sub))}</h1>"
@@ -58,7 +65,7 @@ def build(store, cfg, sub_id, letter=None):
           f"<tr><td>Confirmed</td><td>{escape(sub['confirmed_at'] or 'not confirmed')}</td></tr>"
           f"<tr><td>Reference</td><td>{escape(ref)}</td></tr>"
           f"<tr><td>History unchanged</td><td>{'Yes, checked' if store.log_intact() else 'NO: the history was altered'}</td></tr></table>"
-          f"<h2>What the company said</h2>{said or '<p>Nothing yet.</p>'}<h2>Every step (UTC)</h2><table>{lines}</table>").encode()
+          f"{'<h2>What was sent</h2>' + asked if asked else ''}<h2>What was said</h2>{said or '<p>Nothing yet.</p>'}<h2>Every step (UTC)</h2><table>{lines}</table>").encode()
     files["manifest.json"] = json.dumps({n: hashlib.sha256(c).hexdigest() for n, c in sorted(files.items())}, indent=2).encode()
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

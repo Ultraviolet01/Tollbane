@@ -173,6 +173,8 @@ class Worker:
                 self.store.log("second transcript made", "ok", "", job["sub_id"], job["id"])
             except ServiceError as e:
                 self.store.log("second transcript failed", "error", str(e), job["sub_id"], job["id"])
+        if s.get("whole"):
+            self._keep_recording(job, s["whole"])
         verdict = checker.judge_call(s["transcript"], second, self.services.ai)
         if second:
             self.save_proof(job["sub_id"], job["id"], "phone", "second-transcript", "Second transcriber", second,
@@ -181,6 +183,17 @@ class Worker:
                         external_id=f"call:{job['external_id']}")
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
+
+    def _keep_recording(self, job, url):
+        try:
+            sound = self.services.phone.sound(url)
+        except ServiceError as e:
+            return self.store.log("recording not saved", "error", str(e), job["sub_id"], job["id"])
+        name = f"proof/call-{job['id']}-{job['attempts']}.wav"
+        (self.cfg.data_dir / "proof").mkdir(parents=True, exist_ok=True)
+        (self.cfg.data_dir / name).write_bytes(sound)
+        self.save_proof(job["sub_id"], job["id"], "phone", "recording", "Both voices", None, checker.Verdict("supporting", "The recording of the call."),
+                        external_id=f"recording:{job['external_id']}", file=name, digest=hashlib.sha256(sound).hexdigest())
 
     def _read_mail(self):
         # Companies often send "we got your email" first and the real answer later, so keep listening until it is proven.
@@ -302,10 +315,12 @@ class Worker:
         self.ui.verdict(self.store.sub(sub_id), verdict)
         if verdict.status == checker.CANCELLED:
             self.pack(sub_id)
+        elif self.services.box:
+            self.pack(sub_id, quiet=True)                 # what they said is worth keeping, even if it isn't a yes
 
     # evidence -----------------------------------------------------------------
 
-    def pack(self, sub_id, letter=None):
+    def pack(self, sub_id, letter=None, quiet=False):
         name, content = evidence.build(self.store, self.cfg, sub_id, letter)
         folder = self.cfg.data_dir / "evidence"
         folder.mkdir(parents=True, exist_ok=True)
@@ -322,7 +337,8 @@ class Worker:
             except ServiceError as e:
                 boxed = False
                 self.store.log("evidence copied to Box", "error", str(e), sub_id)
-        self.ui.evidence(self.store.sub(sub_id), name, content, boxed)
+        if not quiet:
+            self.ui.evidence(self.store.sub(sub_id), name, content, boxed)
 
     def _dispute(self, job):
         sub = self.store.sub(job["sub_id"])

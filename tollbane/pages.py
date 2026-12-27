@@ -474,8 +474,37 @@ def quote(proof):
     words = checker.company_side(proof["text"]) if proof["kind"] == "call-transcript" else proof["text"]
     parts = checker.key_words(words, proof["reference"] or "")[:3]
     text = " ".join(_marked(s[:300], m) for s, m in parts) or "No clear words."
-    return f'''<div><figure class="card quote"><blockquote>“{text}”</blockquote><figcaption><span class="any">{e(proof["source"])}</span><span>{day(proof["at"], True)}, {proof["at"][11:16]} UTC</span></figcaption></figure>
-<details class="whole"><summary>Read all of it</summary><pre class="band">{e(proof["text"])}</pre></details></div>'''
+    return f'''<div><figure class="card quote"><blockquote>“{text}”</blockquote><figcaption><span class="any">{e(proof["source"])}</span><span>{day(proof["at"], True)}, {proof["at"][11:16]} UTC</span></figcaption></figure></div>'''
+
+
+def talk(sub, items, steps):
+    """The whole conversation, as it happened, and every step under it."""
+    name, out = e(sub["company"]), ""
+
+    def bubble(ours, who, text):
+        text, more = text.strip(), ""
+        if len(text) > 900:
+            text, more = text[:900].rsplit(" ", 1)[0] + "…", f'<details class="whole"><summary>Read all of it</summary><pre class="band">{e(text)}</pre></details>'
+        return f'<div class="said{" ours" if ours else ""}"><span class="s">{who}</span><div class="msg any{" me" if ours else ""}">{e(text)}</div>{more}</div>'
+    for x in items:
+        when = f'{day(x["at"], True)}, {x["at"][11:16]} UTC'
+        if x["kind"] == "sent":
+            out += bubble(True, f'{e(x["who"])}, {when}<br>To {e(x["to"])}', f'{x["subject"]}\n\n{x["body"]}')
+        elif x["kind"] == "call-transcript":
+            sound = f'<audio controls preload="none" src="/sub/{sub["id"]}/recording/{x["recording"]["id"]}" aria-label="Recording of the call"></audio>' if x["recording"] else ""
+            second = f'<details class="whole"><summary>The second transcript, used to check this one</summary><pre class="band">{e(x["second"]["text"])}</pre></details>' if x["second"] else ""
+            lines = "".join(bubble(ours, "Tollbane" if ours else name, words) for ours, words in checker.turns(x["text"]) if words.strip())
+            out += f'<div class="card pad call"><div class="row g12">{tint("phone")}<div><h3 class="h3">Phone call</h3><span class="s">{when}</span></div></div>{sound}<div class="talk">{lines}</div>{second}</div>'
+        elif x["kind"] == "screenshot":
+            out += f'<p class="s">You added a screenshot of what they said, {when}. It’s in the download.</p>'
+        else:
+            ours = x["kind"] == "sent-copy"
+            out += bubble(ours, f'{"You sent" if ours else e(x["source"])}, {when}', x["text"] or "")
+        if x.get("reason") and x["kind"] != "sent-copy":
+            out += f'<p class="s verdict">{tick(18) if x["verdict"] == "cancelled" and sub["confirmed_by"] == "company" else ""}{e(x["reason"])}</p>'
+    done = "".join(_step(r, "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you") for r in steps)
+    return (f'<section class="col g16"><h2 class="h3">The whole conversation</h2><div class="talk">{out}</div></section>' if out else "") + (
+        f'<details class="whole"><summary>Every step Tollbane took</summary><ul class="lines">{done}</ul><p class="s">Times are in UTC.</p></details>' if done and out else "")
 
 
 def not_proven(sub, proof, why, checks, token):
@@ -518,25 +547,27 @@ def kept(sub, watch, token):
 # history and connections -----------------------------------------------------------------------------
 
 STEPS = {"weekly scan": "Changed the weekly scan", "statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
-         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended",
+         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
          "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
          "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
          "signed in on the website": "You signed in here", "tollbane started": "Tollbane started", "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder"}
 
 
+def _step(r, yes="Proven"):
+    title = STEPS.get(r["action"], r["action"].capitalize())
+    if r["action"] == "approved":
+        title = "You said yes" if r["result"] == "yes" else "You said no"
+    elif r["action"] == "choice":
+        title = {"cancel": "You chose to cancel", "keep": "You kept it"}.get(r["result"], "You weren’t sure")
+    badge = {"cancelled": pill("yes", yes), "not_proven": pill("no", "Not proof"), "error": pill("no", "Problem"), "blocked": pill("no", "Blocked")}.get(r["result"], "")
+    return (f'<li class="event"><time>{r["at"][11:16]}</time><div class="wrapf" style="gap:8px 16px;align-items:center;justify-content:space-between"><span style="flex:1 1 220px;min-width:0"><strong class="p17">{e(title)}</strong>'
+            + (f'<br><span class="p any">{e(r["detail"].split(" sha256 ")[0][:200])}</span>' if r["detail"] else "") + f"</span>{badge}</div></li>")
+
+
 def history(days, intact):
-    def row(r):
-        title = STEPS.get(r["action"], r["action"].capitalize())
-        if r["action"] == "approved":
-            title = "You said yes" if r["result"] == "yes" else "You said no"
-        elif r["action"] == "choice":
-            title = {"cancel": "You chose to cancel", "keep": "You kept it"}.get(r["result"], "You weren’t sure")
-        badge = {"cancelled": pill("yes", "Proven"), "not_proven": pill("no", "Not proof"), "error": pill("no", "Problem"), "blocked": pill("no", "Blocked")}.get(r["result"], "")
-        return (f'<li class="event"><time>{r["at"][11:16]}</time><div class="wrapf" style="gap:8px 16px;align-items:center;justify-content:space-between"><span style="flex:1 1 220px;min-width:0"><strong class="p17">{e(title)}</strong>'
-                + (f'<br><span class="p any">{e(r["detail"].split(" sha256 ")[0][:200])}</span>' if r["detail"] else "") + f"</span>{badge}</div></li>")
     note = (f'<p role="status" class="note row g12">{icon("lock", 21)}<span><strong>Checked just now.</strong> No entry has been changed or removed.</span></p>' if intact
             else '<p role="alert" class="bad"><strong>The history was altered.</strong> Some entries no longer match.</p>')
-    body = "".join(f'<section class="col g12"><h2 class="sm">{label}</h2><ul class="lines">{"".join(map(row, rows))}</ul></section>' for label, rows in days)
+    body = "".join(f'<section class="col g12"><h2 class="sm">{label}</h2><ul class="lines">{"".join(map(_step, rows))}</ul></section>' for label, rows in days)
     return f'''<div class="wrapf" style="gap:20px;align-items:flex-end;justify-content:space-between">{two("Everything it did,", "<em>in order.</em>")}{link("Download", "/export", "white", "download")}</div>{note}{body}
 <p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
 

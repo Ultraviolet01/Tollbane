@@ -98,6 +98,15 @@ form{margin:0}
 .quote{padding:clamp(24px,3.4vw,40px);display:flex;flex-direction:column;gap:18px}
 .quote blockquote{font:400 clamp(30px,3.7vw,46px)/1.36 var(--serif);letter-spacing:-.018em;overflow-wrap:anywhere}
 .quote figcaption{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:space-between;color:var(--mute)}
+.talk{display:flex;flex-direction:column;gap:14px;align-items:flex-start}
+.said{max-width:min(84%,560px);display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+.said.ours{align-self:flex-end;align-items:flex-end}
+.said .msg{max-width:100%;font-size:17px;line-height:1.5;white-space:pre-wrap}
+.said .msg.me{align-self:auto}
+.said.ours>.s{text-align:right}
+.call{width:100%;display:flex;flex-direction:column;gap:18px}
+.call audio{width:100%}
+.verdict{display:flex;gap:8px;align-items:center}
 .whole summary{cursor:pointer;font-weight:500;padding:10px 0}
 .whole pre,.letter{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:17px;line-height:1.6;margin:0}
 .ring{position:relative;width:260px;height:260px}
