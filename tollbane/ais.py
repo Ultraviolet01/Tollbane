@@ -212,6 +212,9 @@ class Turns:
     def find_contact(self, company):
         return self._each(self.searchers, "find_contact", company, until=bool)          # if one finds nothing that checks out, the next one may
 
+    def wants(self, text):
+        return self._each(self.readers, "wants", text)
+
     def agrees_cancelled(self, text):
         try:
             return self._each(self.readers, "judge_cancelled", text)

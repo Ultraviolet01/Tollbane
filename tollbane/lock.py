@@ -8,8 +8,9 @@ from .db import iso
 
 # Anything not named here cannot be approved, so there is no way to say yes to
 # a fee, an upgrade, a pause or a discount.
+# "answer" carries the owner's own words, which they typed and then approved.
 # "own" is an email the owner sends themselves. "gmail" is one Tollbane sends from the owner's Gmail.
-ACTIONS = {"cancel": {"own", "gmail", "email", "phone"}, "followup": {"own", "gmail", "email"}, "dispute": {"pack"}}
+ACTIONS = {"cancel": {"own", "gmail", "email", "phone"}, "followup": {"own", "gmail", "email"}, "answer": {"own", "gmail", "email"}, "dispute": {"pack"}}
 SENDS = ("email", "phone", "gmail")                       # something leaves, so there is time to press Stop
 
 

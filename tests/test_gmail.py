@@ -114,6 +114,9 @@ class Reader:
     def find_contact(self, company):
         return {}
 
+    def wants(self, text):
+        return []
+
     def agrees_cancelled(self, text):
         return True
 

@@ -43,6 +43,10 @@ class Allowance:
         self._use()
         return self.ai.read_receipts(emails)
 
+    def wants(self, text):
+        self._use()
+        return self.ai.wants(text)
+
     def agrees_cancelled(self, text):
         return self.ai.agrees_cancelled(text) if self.may() else None
 
@@ -310,6 +314,13 @@ class House:
             once = hashlib.sha256(f"{self.accounts.secret()}|{person_id}|{job['id']}".encode()).hexdigest()[:20]
             self.memory.learn(once, brand(sub["company_key"].partition("#")[0]), sub["company"], job["route"], end, days, trick)
         app.worker.lesson = lesson
+        app.worker.saved = self._changed
+
+    def _changed(self):
+        """Something was said or decided, so everybody's locked copy in Box is brought up to date now, not tomorrow."""
+        if self.backup:
+            self.accounts.note("backup soon", "yes")
+            self.next_care = 0
 
     @property
     def caring(self):
@@ -340,10 +351,17 @@ class House:
             self.memory.fetch()
             self.memory.send()
             last = json.loads(self.accounts.note("backup") or "{}")
-            if last.get("at", "")[:10] != now[:10]:
-                sent = self.backup.run()
+            daily, soon = last.get("at", "")[:10] != now[:10], self.accounts.note("backup soon")
+            if daily or soon:
+                self.accounts.note("backup soon", "")     # first, so a change during the copy is not missed
+                try:
+                    sent = self.backup.run()
+                except Exception:
+                    self.accounts.note("backup soon", "yes")
+                    raise
                 self.accounts.note("backup", json.dumps({"at": now}))
-                self.owner.store.log("backup saved to Box", "ok", f"{sent} locked file{'s' if sent != 1 else ''}")
+                if daily:
+                    self.owner.store.log("backup saved to Box", "ok", f"{sent} locked file{'s' if sent != 1 else ''}")
             self.accounts.note("backup trouble", "")
         except Exception as err:                          # Box being away must not stop anything else
             if not self.accounts.note("backup trouble"):

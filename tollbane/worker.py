@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from . import checker, evidence, lock, spots
+from . import asks, checker, evidence, lock, spots
 from .db import iso
 from .leaks import GRACE
 from .services import ServiceError
@@ -21,6 +21,7 @@ class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
         self.down, self.own_mail = set(), set()
+        self.saved = lambda: None                         # set by house.py: something worth keeping has changed
         self.lesson = lambda *_: None                     # set by house.py: (job, sub, how it ended, days, trick)
 
     def recover(self):
@@ -61,6 +62,7 @@ class Worker:
 
     def _sub(self, sub_id, **fields):
         self.store.run(f"UPDATE subscriptions SET {','.join(k + '=?' for k in fields)} WHERE id=?", *fields.values(), sub_id)
+        self.saved()
 
     # starting -----------------------------------------------------------------
 
@@ -87,6 +89,7 @@ class Worker:
             return self._dispute(job)
         if job["route"] == "own":                        # the owner has sent it themselves
             self._set(job, "waiting")
+            asks.close(self.store, job["sub_id"])
             sub = self.store.sub(job["sub_id"])
             self._sub(sub["id"], status="waiting", route="own", requested_at=sub["requested_at"] or self.store.now())
             return self.ui.started(self.store.job(job["id"]))
@@ -115,6 +118,7 @@ class Worker:
             self._set(job, "failed", note=str(e))
             self.store.log(f"{job['route']} failed", "error", str(e), job["sub_id"], job["id"])
             return self.ui.failed(job, str(e))
+        asks.close(self.store, job["sub_id"])             # it has been answered, or asked again
         sub = self.store.sub(job["sub_id"])
         self._sub(sub["id"], status="waiting", route=job["route"], requested_at=sub["requested_at"] or self.store.now())
         self.ui.started(self.store.job(job["id"]))
@@ -181,6 +185,7 @@ class Worker:
                             checker.Verdict("supporting", "A separate transcript used to check the call."))
         self.save_proof(job["sub_id"], job["id"], "phone", "call-transcript", "Company phone line", s["transcript"], verdict,
                         external_id=f"call:{job['external_id']}")
+        self.look_for_asks(job["sub_id"], checker.company_side(s["transcript"]), verdict)
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
 
@@ -260,8 +265,11 @@ class Worker:
         self.save_proof(job["sub_id"], job["id"], "email", "email-reply", m["from"], text, verdict, external_id=m["id"])
         if not checker.same_company(m["from"], contact):
             return self.ui.stranger(job, m["from"])       # keep waiting for the real company
+        self.look_for_asks(job["sub_id"], judged, verdict)
         self._learn(job, {checker.PENDING: "asked", checker.CANCELLED: "cancelled"}.get(verdict.status, "unclear"), judged)
         if verdict.status == checker.PENDING:
+            if self.services.box:
+                self.pack(job["sub_id"], quiet=True)
             return self.ui.pending(job, verdict)
         self._set(job, "done", note=verdict.reason)
         self.settle(job["sub_id"], verdict, "company", job["id"])
@@ -286,11 +294,19 @@ class Worker:
             self.store.run("UPDATE jobs SET thread_id=? WHERE id=?", m["thread"], job["id"])
         if not reply:
             return self.store.log("your email arrived", "ok", "I got the copy, so I can see what you sent.", job["sub_id"], job["id"])
+        self.look_for_asks(job["sub_id"], reply, verdict)
         if verdict.status != checker.PENDING:
             self._set(job, "done", note=verdict.reason)
             self.settle(job["sub_id"], verdict, "user", job["id"])
         else:
             self.ui.pending(job, verdict)
+
+    def look_for_asks(self, sub_id, text, verdict):
+        """Notes what the company wants from the person. Never changes the verdict."""
+        proof = self.store.one("SELECT max(id) i FROM proof WHERE sub_id=?", sub_id)["i"]
+        if verdict.status == checker.CANCELLED:
+            return asks.close(self.store, sub_id)
+        asks.save(self.store, sub_id, proof, asks.find(text, self.services.ai))
 
     def save_proof(self, sub_id, job_id, route, kind, source, text, verdict, external_id=None, file=None, digest=None):
         digest = digest or hashlib.sha256((text or "").encode()).hexdigest()
@@ -299,6 +315,7 @@ class Worker:
                        external_id, text, file, digest, verdict.reference, verdict.status, verdict.reason,
                        int(self.cfg.practice), self.store.now())
         self.store.log("proof saved", verdict.status, f"{kind}: {verdict.reason}", sub_id, job_id)
+        self.saved()
 
     def settle(self, sub_id, verdict, by, job_id=None):
         sub = self.store.sub(sub_id)

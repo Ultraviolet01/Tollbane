@@ -7,7 +7,7 @@ import shutil
 from datetime import date, timedelta
 from html import escape as e
 
-from . import billing, checker, evidence, leaks, lock, reader, spots, voice
+from . import asks, billing, checker, evidence, leaks, lock, reader, spots, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -235,7 +235,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste, "other": self._other, "direct": self._direct}.get(kind)
+                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -377,7 +377,7 @@ class Bot:
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
-    def draft(self, sub, action, route, to):
+    def draft(self, sub, action, route, to, reply=None):
         """Writes the exact request and asks the lock for an approval. Nothing is sent."""
         if route == "phone" and not self.cfg.practice and not to.startswith(tuple(self.cfg.call_countries.split())):
             raise lock.Locked(f"Tollbane can only call numbers that start with {' or '.join(self.cfg.call_countries.split())} for now. Nobody was called.")
@@ -407,6 +407,15 @@ class Bot:
                 "please tell me before doing anything.\n\n"
                 + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "")
                 + who["name"])
+            if action == "answer":
+                old = reply["before"]
+                payload["tag"] = old.get("tag") or tag    # the same conversation keeps its code
+                payload["subject"] = f"Re: {old['subject'].removeprefix('Re: ')}" if old else f"Cancelling my {sub['company']} subscription [{tag}]"
+                if route == "gmail" and old.get("from") in self.gmails:
+                    payload |= {"from": old["from"], **({"answers": reply["id"]} if reply["id"] else {})}
+                payload["body"] = (f"Hello,\n\n{reply['words']}\n\nI still want my {sub['company']} subscription cancelled. Please reply with a clear statement that it has been cancelled, "
+                                   f"a reference number and the date it ends. If there is a fee, please tell me before doing anything.\n\nName: {who['name']}\nAccount email: {account}\n\n"
+                                   + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "") + who["name"])
         return lock.propose(self.store, self.cfg, sub["id"], action, payload), payload
 
     def _propose(self, sub, action, route, to):
@@ -430,7 +439,7 @@ class Bot:
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
-        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{'Follow up with' if action == 'followup' else 'Cancel'} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
+        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
                  + (f"⚠️ {e(billing.warning(self.store, sub))}\n\n" if billing.warning(self.store, sub) else "") + "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
     def _decide(self, kind, approval_id, nonce, mid):
@@ -455,6 +464,19 @@ class Bot:
             return self._propose(sub, "followup", "email", self.remember(sub, "email", "support@practice-company.example"))
         self._ask("follow_email", sub["id"], f"Send me {e(sub['company'])}'s support email address, from its official site.")
 
+    def _answer(self, sub):
+        self._ask("answer", sub["id"], f"Write your answer to <b>{e(sub['company'])}</b>. I'll show you the whole email before anything is sent.\n<b>Never</b> write a password, a code or a full card number here.")
+
+    def _needs(self, sub):
+        """Tells the owner what the company wants. Returns False if it wants nothing."""
+        open_ = asks.still(self.store, sub["id"])
+        if not open_:
+            return False
+        said = "\n\n".join(f"<b>{asks.TITLES[n['kind']]}</b>\n“{e(n['quote'])}”\n{asks.ADVICE[n['kind']].replace(' below', '')}" for n in open_)
+        self.say(f"🙋 <b>{e(sub['company'])} needs something from you</b>\n{self.tag}It isn't cancelled yet.\n\n{said}",
+                 [[b("✍️ Answer them", f"answer:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]])
+        return True
+
     def _dispute(self, sub):
         if not sub["confirmed_at"]:
             return self.say("I need proof of the cancellation before I can prepare a dispute.")
@@ -469,6 +491,7 @@ class Bot:
         self.store.run("UPDATE approvals SET status='replaced' WHERE sub_id=? AND status='pending'", sub["id"])
         self.store.run("UPDATE subscriptions SET status='waiting', route='self', requested_at=coalesce(requested_at,?) WHERE id=?",
                        self.store.now(), sub["id"])
+        asks.close(self.store, sub["id"])
         self.store.log("owner cancels by hand", "waiting", sub["company"], sub["id"])
 
     def _by_hand(self, sub):
@@ -524,6 +547,13 @@ class Bot:
         if kind == "proof" and sub:
             self.store.put("pending", {})
             return self.take_reply(sub, text)
+        if kind == "answer" and sub:
+            try:
+                a, payload = self.answer(sub, text)
+            except lock.Locked as err:
+                return self.say(f"⚠️ {e(str(err))}")      # still waiting for an answer
+            self.store.put("pending", {})
+            return self._card(a, payload, sub)
         if kind == "contact_any" and sub:
             kind = ("contact_email" if self.cfg.practice else "contact_own") if "@" in text else "contact_phone"
         if kind in ("contact_email", "contact_own", "follow_email") and sub:
@@ -549,7 +579,26 @@ class Bot:
         """The owner pasted what the company wrote."""
         verdict = checker.judge_text(text)
         self.worker.save_proof(sub["id"], None, "self", "pasted-text", "Pasted by you", text, verdict)
+        self.worker.look_for_asks(sub["id"], text, verdict)
         self.worker.settle(sub["id"], verdict, "user")
+
+    def answer(self, sub, words):
+        """The owner's own answer to what a company asked, as an email that still needs their yes. Returns the approval and the email."""
+        words = words.strip()
+        if not words or len(words) > 2000:
+            raise lock.Locked("Please write an answer of up to 2,000 letters.")
+        if asks.unsafe(words):
+            raise lock.Locked(asks.unsafe(words) + " Nothing was sent.")
+        need = next(iter(asks.still(self.store, sub["id"])), None)
+        theirs = self.store.one("SELECT * FROM proof WHERE id=?", need["proof_id"]) if need else None
+        asked = self.store.one("SELECT j.route, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id WHERE j.id=?", theirs["job_id"]) if theirs and theirs["job_id"] else None
+        before, known = json.loads(asked["payload"]) if asked else {}, self.company(sub)
+        wrote = checker.address(theirs["source"]) if theirs and theirs["kind"] == "email-reply" else ""
+        to = wrote or (before["to"] if "@" in before.get("to", "") else "") or (known["email"] if known else "")
+        if not to:
+            raise lock.Locked("Tollbane has no email address for them yet. Add it first, or contact them yourself.")
+        route = asked["route"] if asked and asked["route"] in dict(self.routes()) and asked["route"] != "phone" else self.by_email()
+        return self.draft(sub, "answer", route, to, {"words": words, "before": before if before.get("subject") else {}, "id": theirs["external_id"] if wrote else ""})
 
     def save_profile(self, name, email):
         self.store.put("profile", {"name": name, "email": email})
@@ -729,12 +778,16 @@ class Bot:
         self.say(f"🕵️ Someone at {e(sender)} replied about <b>{self._name(job)}</b>, but that isn't the company's address. I saved it and I'm not counting it.")
 
     def pending(self, job, verdict):
+        if self._needs(self.store.sub(job["sub_id"])):
+            return
         self.say(f"⏳ <b>{self._name(job)}</b>: {e(verdict.reason)} I'm still waiting.")
 
     def silent(self, job):
         self.say(f"🔇 <b>{self._name(job)}</b> hasn't replied in {self.cfg.nudge_days} days.", [[b("✉️ Follow up", f"follow:{job['sub_id']}")]])
 
     def verdict(self, sub, verdict):
+        if verdict.status != checker.CANCELLED and self._needs(sub):
+            return
         name, ref = e(sub["company"]), f"\nReference: <code>{e(verdict.reference)}</code>" if verdict.reference else ""
         if verdict.status == checker.CANCELLED:
             by = "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you, not checked by me"

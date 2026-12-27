@@ -9,7 +9,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import billing, checker, evidence, leaks, lock, pages, reader, spots
+from . import asks, billing, checker, evidence, leaks, lock, pages, reader, spots
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -178,7 +178,7 @@ class Room:
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
-        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
+        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
@@ -236,7 +236,7 @@ class Room:
         return page(title + " | Tollbane", body, code)
 
     def inside(self, here, title, body, width=860, notice="", code=200):
-        return self.page(title, pages.app(here, self.person, self.cfg.practice, body, width, notice, self._waiting(), self._can_scan() and self.token), code)
+        return self.page(title, pages.app(here, self.person, self.cfg.practice, body, width, notice, self._waiting(), self._can_scan() and self.token, len(self._needing())), code)
 
     # getting started ----------------------------------------------------------
 
@@ -394,6 +394,8 @@ class Room:
             return "Charged you again after cancelling", "no", "New charge"
         if status == "cancelled":
             return f"Cancelled on {pages.day(sub['confirmed_at'])}", "yes", "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you"
+        if status in ("waiting", "not_proven") and (needs := asks.still(self.store, sub["id"])):
+            return asks.TITLES[needs[0]["kind"]], "no", "Needs you"
         if status == "not_proven":
             return "They never clearly confirmed it", "no", "Not proof"
         if status == "waiting":
@@ -412,8 +414,12 @@ class Room:
                 "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
                 "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
         info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
-        info["waiting"] = self._waiting()
+        info["waiting"], info["needs"] = self._waiting(), self._needing()
         return self.inside("Overview", "Overview", pages.home(info, self.token), 940, notice, code)
+
+    def _needing(self):
+        """Subscriptions where the company wants something from this person."""
+        return [(s, asks.still(self.store, s["id"])) for s in self.store.all("SELECT * FROM subscriptions s WHERE status IN ('waiting','not_proven') AND EXISTS(SELECT 1 FROM needs WHERE sub_id=s.id AND done_at IS NULL) ORDER BY company")]
 
     def _waiting(self):
         return self.store.one("SELECT count(*) n FROM approvals WHERE status='pending' AND expires_at>?", self.store.now())["n"]
@@ -447,7 +453,7 @@ class Room:
 
     def _mark(self, sub):
         job, proof = self._job(sub), self.store.one("SELECT max(id) i FROM proof WHERE sub_id=?", sub["id"])["i"]
-        return f"{sub['status']}-{job['id'] if job else 0}-{job['status'] if job else ''}-{proof or 0}"
+        return f"{sub['status']}-{job['id'] if job else 0}-{job['status'] if job else ''}-{proof or 0}-{len(asks.still(self.store, sub['id']))}"
 
     def state(self, sub):
         return data({"mark": self._mark(sub)})
@@ -468,6 +474,8 @@ class Room:
             if state.startswith("Not checked yet"):
                 state = f"After {pages.day((date.fromisoformat(sub['next_bill']) + timedelta(days=leaks.GRACE)).isoformat())}, send a new statement and Tollbane will check they really stopped"
             body = pages.proven(sub, proof, state)
+        elif needs := asks.still(self.store, sub["id"]) if sub["status"] in ("waiting", "not_proven") else []:
+            body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token), True
         elif sub["status"] == "waiting":
             later = job and job["status"] == "queued"
             note = "Nobody answered, so Tollbane will call again within the hour." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
@@ -596,6 +604,17 @@ class Room:
             to = self.bot.remember(sub, "email", "support@practice-company.example")
         return self._draft(sub, "followup", self.bot.by_email(), to) if to else self.reach(sub, "Add their support email below, then choose email.")
 
+    def answer(self, sub):
+        if sub["status"] == "cancelled" or self._leaving(sub):
+            return go(f"/sub/{sub['id']}")
+        if not self.store.get("profile"):
+            return go(f"/account?next=/sub/{sub['id']}")
+        try:
+            a, _ = self.bot.answer(sub, self.form.get("words", ""))
+        except lock.Locked as err:                        # what they typed must not be lost
+            return self.inside("Overview", sub["company"], pages.needs(sub, asks.still(self.store, sub["id"]), self.bot.company(sub), self.token, self.form.get("words", ""), str(err)), code=400)
+        return go(f"/approve/{a['id']}")
+
     def by_hand(self, sub):
         if sub["status"] != "cancelled" and not self._leaving(sub):
             self.bot.by_hand(sub)
@@ -717,7 +736,7 @@ class Room:
         return go("/setup")
 
     def export(self):
-        tables = "charges statements subscriptions leaks companies approvals jobs proof reminders spotted clues activity".split()
+        tables = "charges statements subscriptions leaks companies approvals jobs proof needs reminders spotted clues activity".split()
         out = {t: [dict(r) for r in self.store.all(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
         out["account"] = {**dict(self.person), "details": self.store.get("profile")}
         return Reply(json.dumps(out, indent=2, ensure_ascii=False), 200, "application/json", Content_Disposition='attachment; filename="tollbane-data.json"')

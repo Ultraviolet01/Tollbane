@@ -6,7 +6,7 @@ from urllib.parse import quote as percent
 
 import segno
 
-from . import checker, leaks
+from . import asks, checker, leaks
 from .leaks import money, yearly
 
 ICONS = {
@@ -116,10 +116,11 @@ def flow(step, body, width=560):
             + (f'<ol class="steps" aria-label="Steps">{steps}</ol>' if steps else "") + f'</header><main>{body}</main></div>')
 
 
-def app(here, person, practice, body, width=860, notice="", waiting=0, scan_token=""):
+def app(here, person, practice, body, width=860, notice="", waiting=0, scan_token="", needs=0):
     """Everything after signing in: a sidebar, or a bar at the bottom on phones."""
     badge = f'<b class="count" aria-label="{waiting} waiting">{waiting}</b>' if waiting else ""
-    nav = "".join(f'<a href="{u}"{" aria-current=page" if n == here else ""}>{icon(ic, 21)}<span>{n}</span>{badge if n == "Approvals" else ""}</a>' for n, u, ic in
+    asked = f'<b class="count" aria-label="{needs} need an answer from you">{needs}</b>' if needs else ""
+    nav = "".join(f'<a href="{u}"{" aria-current=page" if n == here else ""}>{icon(ic, 21)}<span>{n}</span>{badge if n == "Approvals" else asked if n == "Overview" else ""}</a>' for n, u, ic in
                   (("Overview", "/home", "home"), ("Approvals", "/approvals", "approve"), ("Settings", "/settings", "settings")))
     scan = f'<div class="scan">{press("Scan Gmail", "/scan", scan_token, "full", "search", busy="Starting…")}</div>' if scan_token else ""
     foot = '<footer class="foot"><span class="practice"><i class="dot"></i>Practice mode. A made-up company replies, and nothing real is contacted or cancelled.</span></footer>' if practice else ""
@@ -275,7 +276,8 @@ def home(data, token):
         items = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h3 class="h3">{e(s["company"])}</h3>{pill("no" if near else "idle", soon) if soon else ""}</div><p>{e(line)}</p></div>
 <div class="acts">{press("Cancel it", f"/spot/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/spot/{s['id']}/keep", token, "white")}</div></li>''' for s, line, soon, near in rows)
         return f'<section class="col g16"><div class="col g8"><h2 class="sm">{title}</h2><p class="p">{text}</p></div><ul class="col g12">{items}</ul></section>' if rows else ""
-    top = two(f'{t} free trial{"s" if t != 1 else ""}', "<em>to check.</em>", "l") if t and not n else two("Worth a look.", "<em>Nothing urgent.</em>", "l") if data["spotted"] and not n else two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{money(data["total"], data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
+    m = len(data["needs"])
+    top = two(f"{e(data['needs'][0][0]['company'])} needs" if m == 1 else f"{m} companies need", "<em>something from you.</em>", "l") if m else two(f'{t} free trial{"s" if t != 1 else ""}', "<em>to check.</em>", "l") if t and not n else two("Worth a look.", "<em>Nothing urgent.</em>", "l") if data["spotted"] and not n else two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{money(data["total"], data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
     saved = f'<p class="lead" style="font-size:19px">Already cancelled: <mark>{money(data["saved"], data["currency"])} a year</mark></p>' if data["saved"] else ""
     cards = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{e(why)}</p><p class="s">{e(data["next"](s))}</p></div>
 <p class="price"><b>{money(s["cents"], s["currency"])}</b><br> a {leaks.NAMES[s["period_days"]]}</p>
@@ -283,8 +285,10 @@ def home(data, token):
     rest = "".join(f'''<li><a class="row g16" href="/sub/{s["id"]}" style="flex-wrap:wrap;text-decoration:none">{tile(s["company"])}<span style="flex:1 1 180px;min-width:0"><strong class="p17">{e(s["company"])}</strong><br>
 <span class="p">{e(line)}</span></span>{pill(kind, label)}</a></li>''' for s, line, kind, label in data["rest"])
     ask = f'<a class="note row g12" href="/approvals" style="text-decoration:none">{icon("approve", 21)}<span class="fill"><strong>{data["waiting"]} waiting for your yes.</strong> Nothing is sent until you approve it.</span>{icon("arrow", 19)}</a>' if data["waiting"] else ""
-    return (f'<div class="col g16">{top}{saved}</div>{ask}{look}{noticed("Trials and renewals" if t else "Coming up", "Cancel before the date if you don’t want to pay.", urgent)}'
-            + (f'<section class="col g16">{'<h2 class="sm">Needs a decision</h2>' if data["spotted"] else ""}<ul class="col g12">{cards}</ul></section>' if cards else "")
+    asked = "".join(f'''<li class="item gold">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{asks.TITLES[n[0]["kind"]]}</p><p class="s any">“{e(n[0]["quote"][:160])}”</p></div>{link("See it", f"/sub/{s['id']}", "")}</li>''' for s, n in data["needs"])
+    asked = f'<ul class="col g12" aria-label="Needs something from you">{asked}</ul>' if asked else ""
+    return (f'<div class="col g16">{top}{saved}</div>{asked}{ask}{look}{noticed("Trials and renewals" if t else "Coming up", "Cancel before the date if you don’t want to pay.", urgent)}'
+            + (f'<section class="col g16">{'<h2 class="sm">Needs a decision</h2>' if data["spotted"] or m else ""}<ul class="col g12">{cards}</ul></section>' if cards else "")
             + noticed("You may also have these", "Tollbane saw an email about them, but no receipt.", others)
             + (f'<section class="col g16"><h2 class="sm">Under way and done</h2><ul class="lines">{rest}</ul></section>' if rest else "")
             )
@@ -389,7 +393,7 @@ def approve(sub, a, payload, token, cfg, note=""):
             warn = f'<p class="bad">This leaves from {e(payload["from"])}, but your account email is {e(payload["email"])}. They may refuse.</p>'
         what = f'''<div class="card" style="overflow:hidden"><dl class="mailto" style="margin:0">{sender}<dt>To</dt><dd>{e(payload["to"])}</dd>{copy}<dt>Subject</dt><dd>{e(payload["subject"])}</dd></dl>
 <div class="letter" style="padding:24px 26px">{e(payload["body"])}</div></div>'''
-        covers = "This one email, once, exactly as you see it. No fees, pauses or offers."
+        covers = "This one email, once, exactly as you see it." + ("" if a["action"] == "answer" else " No fees, pauses or offers.")
     else:
         first, second, act = "Call", f"<em>{name}?</em>", "Approve the call"
         what = f'''<div class="card"><dl class="mailto" style="margin:0"><dt>Call</dt><dd>{e(payload["to"])}</dd></dl><div class="letter" style="padding:24px 26px">It says it’s an AI and that the call is recorded. It gives your name and account email, and asks them to cancel.
@@ -416,6 +420,23 @@ def paste_box(sub, token, label="Paste what they wrote"):
     return f'''<form class="card pad" method="post" action="/sub/{sub["id"]}/paste"><input type="hidden" name="token" value="{token}">
 <label class="field"><span>{label}</span><textarea name="text" required maxlength="20000" placeholder="Paste their email or the confirmation page here"></textarea></label>
 <button class="btn">Check it</button><p class="s">For a screenshot, send it to the bot in Telegram.</p></form>'''
+
+
+def needs(sub, items, known, token, words="", problem=""):
+    """What the company wants, in its own words, and what the person can do about it."""
+    name, i, kinds, known = e(sub["company"]), sub["id"], [n["kind"] for n in items], dict(known) if known else {}
+    cards = "".join(f'''<li class="card pad"><h2 class="h3">{asks.TITLES[n["kind"]]}</h2><blockquote class="any p17">“{e(n["quote"])}”</blockquote><p class="p p17">{asks.ADVICE[n["kind"]]}</p></li>''' for n in items)
+    page = known.get("cancel_url") or ""
+    reach = ((link("Open their website", page, "white", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else "")
+             + (link(f"Call {e(known['phone'])}", f"tel:{e(known['phone'])}", "white", "phone") if known.get("phone") else ""))
+    ready = "" if {"details", "question"} & set(kinds) else next((asks.READY[k] for k in kinds if k in asks.READY), "")
+    only_them = set(kinds) <= {"secret", "owner", "page"}
+    write = f'''<form class="card pad" method="post" action="/sub/{i}/answer"><input type="hidden" name="token" value="{token}">{f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""}
+<label class="field"><span>Your answer to {name}</span><textarea name="words" required maxlength="2000" placeholder="For example: My account number is 12345">{e(words or ready)}</textarea></label>
+<button class="btn{" white" if only_them else ""}">See the email first</button><p class="s">Nothing is sent until you approve it. Never write a password, a code or a full card number.</p></form>'''
+    own = f'''<div class="card pad"><h2 class="h3">Sort it out yourself</h2><p class="p p17">Contact them, then show Tollbane what they said. It keeps that as your proof.</p><div class="wrapf g12">{reach}{press("I’m handling it", f"/sub/{i}/self", token, "" if only_them else "white")}</div></div>'''
+    return f'''{back()}<div class="col g16 start">{pill("no", "Needs you")}{two(f"{name} needs something", "<em>from you.</em>")}<p class="p p17">It isn’t cancelled yet. This is what they wrote or said.</p></div>
+<ul class="col g12">{cards}</ul>{own + write if only_them else write + own}{paste_box(sub, token, "Did they write again? Paste it here")}'''
 
 
 def waiting(sub, known, token, note, inbox="", shop=None):
@@ -450,7 +471,7 @@ def approvals(show, counts, rows, token):
     tabs = "".join(f'<a href="/approvals?show={k}"{" aria-current=page" if k == show else ""}>{label}<b class="count">{counts[k]}</b></a>' for k, label in (("waiting", "Waiting"), ("approved", "Approved"), ("rejected", "Rejected")))
 
     def line(a):
-        what = {"cancel": "Cancel", "followup": "Ask again for proof", "dispute": "Prepare a dispute"}[a["action"]]
+        what = {"cancel": "Cancel", "followup": "Ask again for proof", "answer": "Answer them", "dispute": "Prepare a dispute"}[a["action"]]
         if show == "waiting":
             return pill("idle", "Needs you"), "Nothing has been sent", link("Review", f"/approve/{a['id']}", "")
         if show == "rejected":
@@ -463,7 +484,7 @@ def approvals(show, counts, rows, token):
     items = ""
     for a in rows:
         badge, note, button = line(a)
-        what = {"cancel": "Cancel", "followup": "Ask again:", "dispute": "Dispute"}[a["action"]]
+        what = {"cancel": "Cancel", "followup": "Ask again:", "answer": "Answer", "dispute": "Dispute"}[a["action"]]
         items += f'''<li class="item">{tile(a["company"])}<div style="flex:1 1 220px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{what} {e(a["company"])}</h2>{badge}</div>
 <p class="p">{leaks.price(a)}</p><p class="s">{note}</p></div>{button}</li>'''
     empty = {"waiting": "Nothing is waiting for you. When you choose to cancel something, the exact email shows up here first.", "approved": "You haven’t approved anything yet.", "rejected": "You haven’t rejected anything."}[show]
@@ -547,7 +568,7 @@ def kept(sub, watch, token):
 # history and connections -----------------------------------------------------------------------------
 
 STEPS = {"weekly scan": "Changed the weekly scan", "statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
-         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
+         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "they need something": "They need something from you", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
          "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
          "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
          "signed in on the website": "You signed in here", "tollbane started": "Tollbane started", "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder"}
@@ -559,7 +580,7 @@ def _step(r, yes="Proven"):
         title = "You said yes" if r["result"] == "yes" else "You said no"
     elif r["action"] == "choice":
         title = {"cancel": "You chose to cancel", "keep": "You kept it"}.get(r["result"], "You weren’t sure")
-    badge = {"cancelled": pill("yes", yes), "not_proven": pill("no", "Not proof"), "error": pill("no", "Problem"), "blocked": pill("no", "Blocked")}.get(r["result"], "")
+    badge = {"cancelled": pill("yes", yes), "needs": pill("no", "Needs you"), "not_proven": pill("no", "Not proof"), "error": pill("no", "Problem"), "blocked": pill("no", "Blocked")}.get(r["result"], "")
     return (f'<li class="event"><time>{r["at"][11:16]}</time><div class="wrapf" style="gap:8px 16px;align-items:center;justify-content:space-between"><span style="flex:1 1 220px;min-width:0"><strong class="p17">{e(title)}</strong>'
             + (f'<br><span class="p any">{e(r["detail"].split(" sha256 ")[0][:200])}</span>' if r["detail"] else "") + f"</span>{badge}</div></li>")
 
@@ -648,8 +669,8 @@ def privacy(practice, gmail):
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note also goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
-<li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above for a second check.</li>
-<li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>Once a day a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
+<li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
+<li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
 <h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away, and your locked copy is overwritten. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 

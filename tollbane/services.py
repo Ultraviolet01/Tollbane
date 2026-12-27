@@ -174,7 +174,7 @@ class PracticeMail:
 
     def send(self, to, subject, text, cc=""):
         thread = "practice-" + secrets.token_hex(4)
-        if "written confirmation" in subject.lower():
+        if "written confirmation" in subject.lower() or subject.startswith("Re:"):
             reply = ("Hello,\n\nYour membership has been cancelled and you will not be charged again.\n"
                      "Reference number: FG-48213.\n\nMember Support (practice company)")
         else:

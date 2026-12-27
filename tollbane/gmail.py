@@ -228,8 +228,18 @@ class Gmail:
 
     def send(self, payload):
         """Returns Gmail's ids for the message and the conversation."""
-        raw = base64.urlsafe_b64encode(_message(payload).as_bytes()).decode()
-        got = call("Gmail", "POST", f"{self.cfg.gmail_url}/gmail/v1/users/me/messages/send", {"raw": raw}, self._headers())
+        message, more = _message(payload), {}
+        if payload.get("answers"):                        # an answer belongs in the same conversation
+            try:
+                theirs = self._get(f"messages/{quote(payload['answers'], safe='')}", format="metadata", metadataHeaders="Message-ID")
+                known = next((" ".join(h["value"].split()) for h in theirs["payload"]["headers"] if h["name"].lower() == "message-id"), "")
+                if known:
+                    message["In-Reply-To"] = message["References"] = known
+                    more = {"threadId": theirs["threadId"]}
+            except (ServiceError, KeyError, ValueError):
+                pass                                      # it still arrives, as a new email
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
+        got = call("Gmail", "POST", f"{self.cfg.gmail_url}/gmail/v1/users/me/messages/send", {"raw": raw, **more}, self._headers())
         return got.get("id", ""), got.get("threadId", "")
 
 
