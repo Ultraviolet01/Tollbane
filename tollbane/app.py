@@ -209,7 +209,8 @@ def server(app, port=8080):
             """Stays open while there is work, so the Sprite stays up. One at a time: anybody can call this."""
             if waking.acquire(blocking=False):
                 try:
-                    time.sleep(5)                        # long enough for everyone's turn to come round
+                    app.tick()                           # everyone's turn, to the end: we would fall asleep halfway through a new reply
+                    time.sleep(1)                        # a scan or a copy to Box may just have started
                     app.hold(20)                         # the services that call this give up after 30 seconds
                 finally:
                     waking.release()

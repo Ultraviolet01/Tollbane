@@ -140,7 +140,7 @@ Only this one counted: a clear yes, with a reference, from the address the reque
 **What it found wrong**
 
 - The first reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
-- The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer is described in step 8 of "Run it on a Sprite".
+- The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer, which was then checked and woke it every 5 minutes, is described in step 8 of "Run it on a Sprite".
 
 ## Other checks we ran
 
@@ -168,7 +168,7 @@ All on 27 and 28 December 2026.
 
 ## Tests
 
-There are 353 automated tests. They need no accounts and contact nobody.
+There are 354 automated tests. They need no accounts and contact nobody.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 

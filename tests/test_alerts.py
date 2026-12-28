@@ -201,3 +201,21 @@ def test_no_reason_to_stay_up_once_they_answered(house, clock, google):  # noqa:
     google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
     later(house, clock, app, seconds=61)
     assert app.store.sub(1)["status"] == "cancelled" and not app.up()
+
+
+def test_being_woken_reads_the_reply_to_the_end_before_it_sleeps_again(house, clock, google):  # noqa: F811
+    import threading
+    import urllib.request
+    from tollbane.app import server
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
+    clock.forward(hours=3)
+    app.bot.services.gmail.boxes[0].looked = 0
+    away(app)
+    s = server(house, 0)                                                     # nothing else is running: only the timer calls
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    with urllib.request.urlopen(f"http://127.0.0.1:{s.server_port}/wake") as r:
+        assert r.status == 200
+    s.shutdown()
+    assert app.store.sub(1)["status"] == "cancelled" and notes(google)[0]["Subject"] == "Fitgym: cancelled"
