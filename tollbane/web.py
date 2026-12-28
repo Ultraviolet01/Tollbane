@@ -505,7 +505,7 @@ class Room:
             note = f"Nobody answered. Tollbane calls again at {job['run_after'][11:16]} UTC on {pages.day(job['run_after'])}." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "" if watched else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
             if watched and not later:
                 seen = self.store.get("mail_checked") or ""
-                note = f"{note} Tollbane is watching your Gmail for {'their next email' if note else 'their reply'}, so you don’t have to. It looks every minute while this page is open, and about once an hour when it isn’t.".strip() + (f" Last checked {seen[11:16]} UTC{'' if seen[:10] == self.store.now()[:10] else ', ' + pages.day(seen)}." if seen else "")
+                note = f"{note} Tollbane is watching your Gmail for {'their next email' if note else 'their reply'}, so you don’t have to. It looks every minute while this page is open, and keeps looking when it’s closed.".strip() + (f" Last checked {seen[11:16]} UTC{'' if seen[:10] == self.store.now()[:10] else ', ' + pages.day(seen)}." if seen else "")
             inbox = self.cfg.agentmail_inbox if sub["route"] in ("own", "gmail") and self.bot.services.mail else ""
             body, watching = pages.waiting(sub, self.bot.company(sub), self.token, note, inbox, billing.STORES.get(billing.only(self.store, sub)), watched, self.bot.tells), sub["route"] != "self"
         elif sub["status"] == "not_proven":

@@ -10,6 +10,7 @@ from .leaks import GRACE
 from .services import ServiceError
 
 LISTEN_DAYS = 60
+FAST = 15             # minutes to stay awake for a quick answer
 AFTER = (24, 72, 168)      # hours before the first, second and last reminder about something that is still open
 
 
@@ -50,6 +51,10 @@ class Worker:
     def busy(self):
         soon = iso(self.store.clock() + timedelta(minutes=2))   # a retry in an hour is no reason to stay awake
         return bool(self.store.one("SELECT 1 FROM jobs WHERE status IN ('sending','calling') OR (status='queued' AND run_after<=?)", soon))
+
+    def expecting(self):
+        """An email left a moment ago. Many companies answer within minutes, so it's worth staying up for."""
+        return bool(self.store.one("SELECT 1 FROM jobs WHERE status='waiting' AND route IN ('gmail','own','email') AND started_at>?", iso(self.store.clock() - timedelta(minutes=FAST))))
 
     def _guard(self, step, job):
         try:

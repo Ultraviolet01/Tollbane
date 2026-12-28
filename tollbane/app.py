@@ -71,18 +71,22 @@ class Tollbane:
     def busy(self):
         return self.worker.busy() or self.bot.scanner.busy
 
+    def up(self):
+        """Is there a reason not to fall asleep?"""
+        return self.busy() or self.worker.expecting()
+
     def hold(self, seconds=60):
-        """Returns when no job is running, or when the time is up."""
+        """Returns when there is no reason to stay awake, or when the time is up."""
         self.held.set()
         end = time.time() + seconds
-        while time.time() < end and self.busy():
+        while time.time() < end and self.up():
             time.sleep(1)
 
     def ticker(self):
         while True:
             try:
                 self.tick()
-                if self.busy() or getattr(self.home, "caring", False):
+                if self.up() or getattr(self.home, "caring", False):
                     keep_awake(self.home)
             except Exception as err:                     # this loop does all the background work, so it must never end
                 print(f"ticker: {type(err).__name__}: {err}", file=sys.stderr)
@@ -182,7 +186,7 @@ def server(app, port=8080):
             except Exception as err:                     # one bad page must not take the rest down
                 print(f"website crashed: {type(err).__name__}: {err}", file=sys.stderr)
                 r = web.page("Something went wrong", web.pages.message("Something", "went wrong.", "Nothing was sent or repeated. Please try again."), 500)
-            if app.busy():                               # before we answer, or the Sprite may sleep first
+            if app.up():                                 # before we answer, or the Sprite may sleep first
                 keep_awake(app)
             self.send_response(r.code)
             for name, value in r.headers.items():
@@ -197,7 +201,7 @@ def server(app, port=8080):
         def do_GET(self):
             if self.path == "/health":
                 return self._reply(200)
-            if self.path == "/wake":                     # .github/workflows/wake.yml
+            if self.path == "/wake":                     # a timer elsewhere calls this: see the README
                 return self._wake()
             self._site("GET") if site else self._reply(404, "")
 
@@ -206,10 +210,10 @@ def server(app, port=8080):
             if waking.acquire(blocking=False):
                 try:
                     time.sleep(5)                        # long enough for everyone's turn to come round
-                    app.hold(50)
+                    app.hold(20)                         # the services that call this give up after 30 seconds
                 finally:
                     waking.release()
-            if app.busy():
+            if app.up():
                 keep_awake(app)
             self._reply(200)
 
@@ -244,7 +248,7 @@ def server(app, port=8080):
                     app.handle(json.loads(body))
                 except (ValueError, KeyError, TypeError):
                     return self._reply(400, "")
-                if app.busy():                           # before we answer, or the Sprite may sleep first
+                if app.up():                             # before we answer, or the Sprite may sleep first
                     keep_awake(app)
             self._reply(200)
 

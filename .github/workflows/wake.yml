@@ -1,5 +1,5 @@
 # Tollbane's server sleeps when nobody uses it. This wakes it about once an hour,
-# so weekly scans, reminders and company replies are handled on time.
+# as a spare for the timer described in the README. GitHub can run it hours late.
 name: Wake Tollbane
 on:
   schedule:

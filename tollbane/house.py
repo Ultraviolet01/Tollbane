@@ -308,6 +308,10 @@ class House:
     def busy(self):
         return any(app.busy() for app in list(self.apps.values())) or self.caring
 
+    def up(self):
+        """Is there a reason not to fall asleep?"""
+        return self.busy() or any(app.worker.expecting() for app in list(self.apps.values()))
+
     # Box ----------------------------------------------------------------------
 
     def _share(self, app, person_id):
@@ -380,8 +384,8 @@ class House:
         return code_of(self.backup.key) if self.backup else ""
 
     def hold(self, seconds=60):
-        """Returns when nobody's job is running, or when the time is up."""
+        """Returns when there is no reason to stay awake, or when the time is up."""
         self.held.set()
         end = time.time() + seconds
-        while time.time() < end and self.busy():
+        while time.time() < end and self.up():
             time.sleep(1)

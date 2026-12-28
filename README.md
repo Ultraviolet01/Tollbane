@@ -85,7 +85,7 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
    Requests without your webhook secret are refused.
 6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
 7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
-8. Weekly scans, reminders and replies need the Sprite awake too. `.github/workflows/wake.yml` opens `/wake` about once an hour: put your own address in it. GitHub pauses this after 60 days without a change to the repository. On Sprites 2 you can use a Sprite automation instead.
+8. Weekly scans, reminders and replies need the Sprite awake too. It stays up for 15 minutes after each email, and then sleeps when nobody is using it. Have a timer open `https://your-sprite-url/wake` every 5 minutes. [cron-job.org](https://cron-job.org) does this for free. `.github/workflows/wake.yml` is a spare: put your own address in it, but GitHub can run it hours late, and pauses it after 60 days without a change. On Sprites 2 you can use a Sprite automation instead.
 
 To run on your own computer instead: set the same values and use `python -m tollbane`.
 
@@ -114,22 +114,33 @@ On 28 December 2026 the live site was tested with two real Gmail accounts. One w
 | 09:42:52 | Sent the email once, from the customer's own Gmail, after the 15 seconds in which it can be stopped |
 | 14:11:32 | Found the company's reply and saved it word for word |
 | 14:11:38 | Decided: **not proven**, and the customer needs to answer |
+| 15:42:23 | The customer wrote an account number, saw the exact email and approved it |
+| 15:42:38 | Sent that answer once, in the same conversation |
+| 15:46:28 | Found the company's second reply and marked it **Proven**, with the reference TG48213 |
+| 15:46:29 | Made the evidence file and a locked backup in Box |
 
 What it sent:
 
 > Please cancel my Testgym subscription and stop all future charges. […] Please reply with: 1. A clear statement that it has been cancelled 2. A reference number 3. The date it ends. I don't want a pause, a discount or a different plan. If there is a fee, please tell me before doing anything.
 
-What came back:
+What came back first:
 
 > Hello, thanks for writing. Please send us your account number so we can find you.
 
 A reply is not a cancellation, so Tollbane didn't call it one. It told the customer: "They need more details."
 
-**What was kept:** the approval with the exact email, the reply with a SHA-256 fingerprint, and every step with its time. Afterwards the history was checked and was unchanged, and the locked backup in Box was opened and held the same records.
+What came back after the answer:
 
-**What it found wrong:** the reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
+> Your membership has been cancelled. Your reference number is TG48213.
 
-**Not tested with real email yet:** sending the customer's answer, and the last step, where a clear "it's cancelled" becomes **Proven**. The automated tests cover both.
+Only this one counted: a clear yes, with a reference, from the address the request was sent to.
+
+**What was kept:** both approvals with the exact emails, both replies with a SHA-256 fingerprint, and every step with its time. After the first reply, the history was checked and was unchanged, and the locked backup in Box was opened and held the same records.
+
+**What it found wrong**
+
+- The first reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
+- The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer is described in step 8 of "Run it on a Sprite".
 
 ## Other checks we ran
 
@@ -157,7 +168,7 @@ All on 27 and 28 December 2026.
 
 ## Tests
 
-There are 351 automated tests. They need no accounts and contact nobody.
+There are 353 automated tests. They need no accounts and contact nobody.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 

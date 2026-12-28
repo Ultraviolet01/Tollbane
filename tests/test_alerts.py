@@ -182,3 +182,22 @@ def test_last_checked_is_only_about_checks_that_worked(house, clock, google):  #
     google.old.clear()
     later(house, clock, app, seconds=61)
     assert app.store.get("mail_checked") == app.store.now()
+
+
+def test_it_stays_up_for_a_quick_answer(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    assert not house.up()
+    approve(house, clock, b, app)
+    assert house.up() and app.up() and not house.busy()
+    clock.forward(minutes=14)
+    assert house.up()
+    clock.forward(minutes=2)
+    assert not house.up()                                                    # the timer wakes it from here on
+
+
+def test_no_reason_to_stay_up_once_they_answered(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
+    later(house, clock, app, seconds=61)
+    assert app.store.sub(1)["status"] == "cancelled" and not app.up()
