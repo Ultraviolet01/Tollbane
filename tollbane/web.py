@@ -499,7 +499,7 @@ class Room:
                 state = f"After {pages.day((date.fromisoformat(sub['next_bill']) + timedelta(days=leaks.GRACE)).isoformat())}, send a new statement and Tollbane will check they really stopped"
             body = pages.proven(sub, proof, state)
         elif needs := asks.still(self.store, sub["id"]) if sub["status"] in ("waiting", "not_proven") else []:
-            body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token), True
+            body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token, number=self.bot.number(sub)), True
         elif sub["status"] == "waiting":
             later, watched = job and job["status"] == "queued", sub["route"] in ("own", "gmail") and bool(self.bot.gmails)
             note = f"Nobody answered. Tollbane calls again at {job['run_after'][11:16]} UTC on {pages.day(job['run_after'])}." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "" if watched else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
@@ -606,12 +606,12 @@ class Room:
             return self.inside("Overview", "Cancel " + sub["company"], pages.store(sub, billing.STORES[store], note, self.token), 800, notice, code)
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
-        extra = {"note": note, "about": self.bot.about(sub), "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
+        extra = {"note": note, "about": self.bot.about(sub), "number": self.bot.number(sub), "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
                  "place": billing.where(self.store, sub, self.bot.services.gmail.address if self.bot.services.gmail else "")}
         body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address, **extra)
         return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
 
-    def _draft(self, sub, action, route, to, account=""):
+    def _draft(self, sub, action, route, to, account=None):
         if not self.store.get("profile"):
             return go(f"/account?next=/sub/{sub['id']}/reach")
         if self._leaving(sub):
@@ -631,7 +631,12 @@ class Room:
         to = known["email" if route in ("own", "gmail") else route] if known else None
         if not to and self.cfg.practice:
             to = self.bot.remember(sub, route, "support@practice-company.example" if route == "email" else "+15555550100")
-        return self._draft(sub, "cancel", route, to, self.form.get("account", "")) if to else self.reach(sub, "Please add their contact first.", 400)
+        if not to:
+            return self.reach(sub, "Please add their contact first.", 400)
+        try:
+            return self._draft(sub, "cancel", route, to, self.form.get("account"))
+        except lock.Locked as err:                        # they are right there to correct it
+            return self.reach(sub, str(err), 400)
 
     def contact(self, sub):
         text = self.form.get("contact", "").strip()

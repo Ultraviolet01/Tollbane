@@ -208,7 +208,7 @@ def test_an_account_number_is_shown_before_it_is_given(house, clock):
     app2 = house.app(OWNER)
     b.post("/sub/2/contact", contact="+12125550100")
     before = len(app2.store.all("SELECT * FROM approvals"))
-    assert "Nobody was called" in b.post("/sub/2/route", route="phone", account="4242 4242 4242 4242").text
+    assert "nobody was contacted" in b.post("/sub/2/route", route="phone", account="4242 4242 4242 4242").text
     b.post("/sub/2/contact", contact="+18765550100")
     assert "could be expensive" in b.post("/sub/2/route", route="phone").text and len(app2.store.all("SELECT * FROM approvals")) == before
 

@@ -254,7 +254,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer, "ring": self._ring, "rang": self._rang}.get(kind)
+                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer, "number": self._number, "ring": self._ring, "rang": self._rang}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -401,13 +401,26 @@ class Bot:
         self.store.log("contact saved", "ok", f"{sub['company']} {route}: {value}", sub["id"])
         return value
 
-    def draft(self, sub, action, route, to, reply=None, account=""):
-        """Writes the exact request and asks the lock for an approval. Nothing is sent."""
+    def number(self, sub):
+        """The account or member number they gave for this subscription, so nobody has to ask for it twice."""
+        return (self.store.get("numbers") or {}).get(sub["company_key"], "")
+
+    def keep_number(self, sub, text):
+        """Saves it, or forgets it if it's empty. A card number or a password is refused."""
+        text = " ".join(text.split())
+        if len(text) > 40 or asks.unsafe(text):
+            raise lock.Locked("That doesn't look like an account or member number, so nobody was contacted. Never use a card number or a password.")
+        kept = {k: v for k, v in (self.store.get("numbers") or {}).items() if k != sub["company_key"]}
+        self.store.put("numbers", {**kept, **({sub["company_key"]: text} if text else {})})
+
+    def draft(self, sub, action, route, to, reply=None, account=None):
+        """Writes the exact request and asks the lock for an approval. Nothing is sent. `account` is None when they weren't asked for it now."""
         if route == "phone":
             why = "" if self.cfg.practice else phone.problem(to, self.cfg.call_countries.split())
-            account = " ".join(account.split())
-            if why or len(account) > 40 or asks.unsafe(account):
-                raise lock.Locked(why or "That doesn't look like an account or member number. Nobody was called.")
+            if why:
+                raise lock.Locked(why)
+        if account is not None:
+            self.keep_number(sub, account)
         store = billing.only(self.store, sub)
         if store:
             name = billing.STORES[store][0]
@@ -415,9 +428,10 @@ class Bot:
         who = self.store.get("profile")
         box, sender = billing.box(self.store, sub), next(iter(self.senders(sub)), "")
         # Their own details come first, unless it was found in another of their Gmails: then that one is on the account.
-        number, account = account, box if box and (len(self.gmails) > 1 and who["email"].lower() in self.gmails or box != (self.gmails or [box])[0]) else who["email"]
+        number, account = self.number(sub), box if box and (len(self.gmails) > 1 and who["email"].lower() in self.gmails or box != (self.gmails or [box])[0]) else who["email"]
         payload = {"route": route, "to": to, "company": sub["company"], "name": who["name"], "email": account,
-                   "cents": sub["cents"], "currency": sub["currency"], **({"account": number} if route == "phone" and number else {})}
+                   "cents": sub["cents"], "currency": sub["currency"], **({"account": number} if number else {})}
+        mine = f"Name: {who['name']}\nAccount email: {account}" + (f"\nAccount or member number: {number}" if number else "")
         if route in ("email", "own", "gmail"):
             tag = "TB-" + "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(8))
             # With Gmail connected the reply is easy to find. Without it, a copy to Tollbane's own inbox is.
@@ -429,7 +443,7 @@ class Bot:
             payload["body"] = (
                 f"Hello,\n\n" + (f"I asked you to cancel my {sub['company']} subscription. The answer didn't clearly confirm it.\n\n" if follow
                                  else f"Please cancel my {sub['company']} subscription and stop all future charges.\n\n")
-                + f"Name: {who['name']}\nAccount email: {account}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
+                + f"{mine}\n\nPlease reply with:\n1. A clear statement that it has been cancelled\n"
                 "2. A reference number\n3. The date it ends\n\nI don't want a pause, a discount or a different plan. If there is a fee, "
                 "please tell me before doing anything.\n\n"
                 + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "")
@@ -441,7 +455,7 @@ class Bot:
                 if route == "gmail" and old.get("from") in self.gmails:
                     payload |= {"from": old["from"], **({"answers": reply["id"]} if reply["id"] else {})}
                 payload["body"] = (f"Hello,\n\n{reply['words']}\n\nI still want my {sub['company']} subscription cancelled. Please reply with a clear statement that it has been cancelled, "
-                                   f"a reference number and the date it ends. If there is a fee, please tell me before doing anything.\n\nName: {who['name']}\nAccount email: {account}\n\n"
+                                   f"a reference number and the date it ends. If there is a fee, please tell me before doing anything.\n\n{mine}\n\n"
                                    + ("This was sent by an automated assistant with my approval.\n\n" if route == "email" else "Please use “reply to all”, so my assistant gets a copy.\n\n" if inbox else "") + who["name"])
         return lock.propose(self.store, self.cfg, sub["id"], action, payload), payload
 
@@ -467,6 +481,8 @@ class Bot:
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
+        if route in ("email", "gmail") and action == "cancel":
+            rows.append([b("✏️ Change account number" if payload.get("account") else "➕ Add account number", f"number:{sub['id']}")])
         self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
                  + (f"⚠️ {e(billing.warning(self.store, sub))}\n\n" if billing.warning(self.store, sub) else "") + "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
@@ -494,6 +510,10 @@ class Bot:
 
     def _answer(self, sub):
         self._ask("answer", sub["id"], f"Write your answer to <b>{e(sub['company'])}</b>. I'll show you the whole email before anything is sent.\n<b>Never</b> write a password, a code or a full card number here.")
+
+    def _number(self, sub):
+        self._ask("number", sub["id"], f"What's your account or member number with <b>{e(sub['company'])}</b>? It's often on a receipt or in their app. I'll put it in the email, so they have less reason to write back.\n"
+                  "<b>Never</b> send a card number or a password here.")
 
     def _needs(self, sub):
         """Tells the owner what the company wants. Returns False if it wants nothing."""
@@ -623,6 +643,16 @@ class Bot:
                 return self.say(f"⚠️ {e(str(err))}")
             self.store.put("pending", {})
             return
+        if kind == "number" and sub:
+            try:
+                self.keep_number(sub, text)
+            except lock.Locked as err:
+                return self.say(str(err))
+            last = self.store.one("SELECT * FROM approvals WHERE sub_id=? AND status='pending' ORDER BY id DESC", sub["id"])
+            if not last:
+                return self.say("Saved. I'll use it next time I write to them.")
+            asked = json.loads(last["payload"])
+            return self._propose(sub, last["action"], asked["route"], asked["to"])
         if kind == "answer" and sub:
             try:
                 a, payload = self.answer(sub, text)

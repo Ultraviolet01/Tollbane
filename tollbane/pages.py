@@ -1,4 +1,5 @@
 """What the website looks like. Every value from a person, a statement or a company goes through e()."""
+import re
 from datetime import date
 from html import escape as e
 
@@ -320,7 +321,7 @@ def store(sub, shop, note, token):
 <div>{press(f"It’s not through {who}", f"/sub/{i}/direct", token, "text", busy="Looking up…")}</div>'''
 
 
-def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False, about=""):
+def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False, about="", number=""):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -338,6 +339,12 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
     def option(ic, route, label, value, small, main, **more):
         if route not in can or not (value or practice):
             return ""
+        if route == "gmail" or "gmail" not in can and route in ("own", "email") and (main or route == "own"):
+            hidden = "".join(f'<input type="hidden" name="{k}" value="{e(str(v))}">' for k, v in more.items())
+            return (f'<li class="item{" gold" if main else ""}">{tint(ic, main)}<form method="post" action="/sub/{i}/route" class="wrapf g12" style="flex:1 1 240px;align-items:center"><input type="hidden" name="token" value="{token}"><input type="hidden" name="route" value="{route}">{hidden}'
+                    f'<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{label}</h2><p class="any">{e(value or "Practice company")}</p><p class="s">{small}</p>'
+                    f'<label class="field" style="padding-top:10px"><span class="s">Account or member number, if you have one. Then they have less reason to write back</span><input name="account" maxlength="40" autocomplete="off" value="{e(number)}"></label></div>'
+                    f'<button class="btn{"" if main else " white"}">Choose</button></form></li>')
         button = press("Choose", f"/sub/{i}/route", token, "" if main else "white", route=route, **more)
         return (f'<li class="item{" gold" if main else ""}">{tint(ic, main)}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">{label}</h2>'
                 f'<p class="any">{e(value or "Practice company")}</p><p class="s">{small}</p></div>{button}</li>')
@@ -361,7 +368,7 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
                       seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
              + (f'''<li class="item">{tint("phone")}<form method="post" action="/sub/{i}/route" class="wrapf g12" style="flex:1 1 240px;align-items:center"><input type="hidden" name="token" value="{token}"><input type="hidden" name="route" value="phone"><div style="flex:1 1 220px;min-width:0"><h2 class="h3">Tollbane calls them</h2>
-<p class="any">{e(known.get("phone") or "Practice company")}</p><p class="s">It says it’s an AI and that the call is recorded</p><label class="field" style="padding-top:10px"><span class="s">Account or member number, if you have one</span><input name="account" maxlength="40" autocomplete="off"></label></div><button class="btn white">Choose</button></form></li>''' if "phone" in can and (known.get("phone") or practice) else "")
+<p class="any">{e(known.get("phone") or "Practice company")}</p><p class="s">It says it’s an AI and that the call is recorded</p><label class="field" style="padding-top:10px"><span class="s">Account or member number, if you have one</span><input name="account" maxlength="40" autocomplete="off" value="{e(number)}"></label></div><button class="btn white">Choose</button></form></li>''' if "phone" in can and (known.get("phone") or practice) else "")
              + f'<li class="item{" gold" if known.get("phone") and not known.get("email") else ""}">{tint("phone", bool(known.get("phone") and not known.get("email")))}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">Call them yourself</h2><p>Tollbane shows you what to say</p><p class="s">From your own phone. It’s marked “Confirmed by you”</p></div>{link("Get ready", f"/sub/{i}/call", "" if known.get("phone") and not known.get("email") else "white")}</li>'
              + f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">I’ll do it myself</h2>'
              + (f'<p class="any"><a href="{e(page)}" target="_blank" rel="noopener noreferrer">{e(page.split("//")[-1][:70])}</a></p>' if page.startswith("https://") else "<p>On their website or app</p>")
@@ -455,7 +462,7 @@ def paste_box(sub, token, label="Paste what they wrote"):
 <button class="btn">Check it</button><p class="s">For a screenshot, send it to the bot in Telegram.</p></form>'''
 
 
-def needs(sub, items, known, token, words="", problem=""):
+def needs(sub, items, known, token, words="", problem="", number=""):
     """What the company wants, in its own words, and what the person can do about it."""
     name, i, kinds, known = e(sub["company"]), sub["id"], [n["kind"] for n in items], dict(known) if known else {}
     cards = "".join(f'''<li class="card pad"><h2 class="h3">{asks.TITLES[n["kind"]]}</h2><blockquote class="any p17">“{e(n["quote"])}”</blockquote><p class="p p17">{asks.ADVICE[n["kind"]]}</p></li>''' for n in items)
@@ -464,6 +471,8 @@ def needs(sub, items, known, token, words="", problem=""):
              + (link(f"Call {e(known['phone'])}", f"tel:{e(known['phone'])}", "white", "phone") if known.get("phone") else ""))
     reach += link("Help me call them", f"/sub/{i}/call", "white", "phone")
     ready = "" if {"details", "question"} & set(kinds) else next((asks.READY[k] for k in kinds if k in asks.READY), "")
+    if number and any(n["kind"] == "details" and re.search(r"\b(?:account|member(?:ship)?|customer|client|policy|contract)\b.{0,12}\b(?:number|no|id)\b", n["quote"], re.I) for n in items):
+        ready = f"My account or member number is {number}."
     only_them = set(kinds) <= {"secret", "owner", "page"}
     write = f'''<form class="card pad" method="post" action="/sub/{i}/answer"><input type="hidden" name="token" value="{token}">{f'<p class="bad" role="alert">{e(problem)}</p>' if problem else ""}
 <label class="field"><span>Your answer to {name}</span><textarea name="words" required maxlength="2000" placeholder="For example: My account number is 12345">{e(words or ready)}</textarea></label>
@@ -701,7 +710,7 @@ def privacy(practice, gmail):
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
-<li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
+<li>The name and email you give for cancelling, an account number if you add one, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
 <li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>When a company answers, or something waits for you, you get a message in Telegram. Without Telegram, Tollbane sends an email from your Gmail to yourself. You can turn that off in Settings.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
