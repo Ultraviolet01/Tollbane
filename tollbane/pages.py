@@ -6,7 +6,7 @@ from urllib.parse import quote as percent
 
 import segno
 
-from . import asks, checker, leaks, ownphone
+from . import asks, checker, leaks, ownphone, steps
 from .leaks import money, yearly
 
 ICONS = {
@@ -603,30 +603,19 @@ def kept(sub, watch, token):
 
 # history and connections -----------------------------------------------------------------------------
 
-STEPS = {"weekly scan": "Changed the weekly scan", "statement read": "Read a statement", "leak found": "Found something", "approval asked": "Asked for your yes", "approval used": "Used your yes, once", "your email arrived": "Got the copy of your email", "own starting": "You sent the email yourself",
-         "email starting": "Started an email", "email sent": "Sent an email", "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "you called them": "You called them yourself", "they need something": "They need something from you", "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box",
-         "reply received": "Got a reply", "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file",
-         "contact search": "Looked for a contact", "contact saved": "Saved your contact", "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop",
-         "signed in on the website": "You signed in here", "tollbane started": "Tollbane started", "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder"}
-
-
-def _step(r, yes="Proven"):
-    title = STEPS.get(r["action"], r["action"].capitalize())
-    if r["action"] == "approved":
-        title = "You said yes" if r["result"] == "yes" else "You said no"
-    elif r["action"] == "choice":
-        title = {"cancel": "You chose to cancel", "keep": "You kept it"}.get(r["result"], "You weren’t sure")
+def _step(r, yes="Proven", here=True):
+    title, more = (steps.title(r), steps.detail(r)) if here else steps.line(r)
     badge = {"cancelled": pill("yes", yes), "needs": pill("no", "Needs you"), "not_proven": pill("no", "Not proof"), "error": pill("no", "Problem"), "blocked": pill("no", "Blocked")}.get(r["result"], "")
     return (f'<li class="event"><time>{r["at"][11:16]}</time><div class="wrapf" style="gap:8px 16px;align-items:center;justify-content:space-between"><span style="flex:1 1 220px;min-width:0"><strong class="p17">{e(title)}</strong>'
-            + (f'<br><span class="p any">{e(r["detail"].split(" sha256 ")[0][:200])}</span>' if r["detail"] else "") + f"</span>{badge}</div></li>")
+            + (f'<br><span class="p any">{e(more[:200])}</span>' if more else "") + f"</span>{badge}</div></li>")
 
 
 def history(days, intact):
     note = (f'<p role="status" class="note row g12">{icon("lock", 21)}<span><strong>Checked just now.</strong> No entry has been changed or removed.</span></p>' if intact
             else '<p role="alert" class="bad"><strong>The history was altered.</strong> Some entries no longer match.</p>')
-    body = "".join(f'<section class="col g12"><h2 class="sm">{label}</h2><ul class="lines">{"".join(map(_step, rows))}</ul></section>' for label, rows in days)
+    body = "".join(f'<section class="col g12"><h2 class="sm">{label}</h2><ul class="lines">{"".join(_step(r, here=False) for r in rows)}</ul></section>' for label, rows in days)
     return f'''<div class="wrapf" style="gap:20px;align-items:flex-end;justify-content:space-between">{two("Everything it did,", "<em>in order.</em>")}{link("Download", "/export", "white", "download")}</div>{note}{body}
-<p class="s center">Times are in UTC. The latest 200 steps are shown, and the download has them all.</p>'''
+<p class="s center">Times are in UTC. The latest 200 steps are shown. The download has every one, server notes included.</p>'''
 
 
 def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None, backup=None):

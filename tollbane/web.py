@@ -9,7 +9,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, phone, reader, spots
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, phone, reader, spots, steps
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -732,7 +732,7 @@ class Room:
 
     def history(self):
         days, today = OrderedDict(), self.store.clock().date()
-        for r in self.store.all("SELECT * FROM activity ORDER BY id DESC LIMIT 200"):
+        for r in steps.recent(self.store, 200):
             d = date.fromisoformat(r["at"][:10])
             days.setdefault({0: "Today", 1: "Yesterday"}.get((today - d).days, pages.day(r["at"], True)), []).append(r)
         return self.inside("Settings", "History", pages.back("Settings", "/settings") + pages.history(days.items(), self.store.log_intact()), 800)

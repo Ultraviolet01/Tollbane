@@ -47,6 +47,16 @@ def test_cancel_page_must_be_real_and_theirs():
     assert checked_contact("Streambox", answer(), blocks("You can cancel your plan in settings.", other)) == {}
 
 
+def test_what_strangers_write_on_a_forum_is_not_the_companys_word():
+    text = "You can cancel your plan. Call their support on (555) 555-0100 or write to help@streambox.com"
+    for url in ("https://station.streambox.com/questions/please-cancel-my-subscription-fa19", "https://community.streambox.com/how-to-cancel", "https://streambox.com/forum/cancel", "https://discuss.streambox.com/t/cancel/12"):
+        found = answer(email="help@streambox.com", phone="+15555550100", cancel_page=url)
+        assert checked_contact("Streambox", found, blocks(text, url, results=[url])) == {}
+        assert checked_contact("Streambox", found, blocks(f"Ask others: {url}")) == {}
+    for url in ("https://streambox.com/cancel", "https://help.streambox.com/articles/cancel-my-plan", "https://support.streambox.com/answer/123"):
+        assert checked_contact("Streambox", answer(cancel_page=url), blocks("", results=[url])) == {"cancel_page": url}
+
+
 class Finder:
     def __init__(self, *answers):
         self.answers, self.asked = list(answers), []

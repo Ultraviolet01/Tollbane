@@ -7,12 +7,13 @@ import shutil
 from datetime import date, datetime, timedelta
 from html import escape as e
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, spots, voice
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, spots, steps, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
 from .services import ServiceError
 
+MARKS = {"cancelled": "✅", "needs": "🙋", "not_proven": "⚠️", "error": "⚠️", "blocked": "⚠️", "failed": "⚠️", "unknown": "⚠️"}
 ICONS = {"after_cancel": "🚨", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
 SPOTS = {"trial": "🎁", "renewal": "🗓", "price_up": "📈", "plan": "📦", "failed": "💳"}
 HELP = ("<b>What I can do</b>\n"
@@ -756,10 +757,17 @@ class Bot:
                  f"Stopped so far: about {money(saved, self.cfg.currency)} a year.")
 
     def _history(self, _):
-        rows = self.store.all("SELECT * FROM activity ORDER BY id DESC LIMIT 25")[::-1]
-        lines = [f"{r['at'][5:16].replace('T', ' ')}  {r['action']}: {r['result']}" + (f" ({r['detail'][:70]})" if r["detail"] else "") for r in rows]
-        self.say(f"🧾 <b>Last {len(rows)} steps</b> (UTC)\n<pre>{e(chr(10).join(lines))}</pre>\n"
-                 + ("✅ History checked: nothing was changed." if self.store.log_intact() else "🚨 The history was altered."))
+        rows, today, day, lines = steps.recent(self.store, 15)[::-1], self.store.clock().date(), "", []
+        for r in rows:
+            on = date.fromisoformat(r["at"][:10])
+            name = {0: "Today", 1: "Yesterday"}.get((today - on).days, f"{on.day} {on:%B}")
+            if name != day:
+                lines, day = [*lines, f"\n<b>{name}</b>"], name
+            head, more = steps.line(r)
+            lines.append(f"{MARKS.get(r['result'], '▫️')} {r['at'][11:16]}  {e(head)}" + (f"\n      <i>{e(more[:120])}</i>" if more else ""))
+        site = f"\nSee more: {e(self.cfg.site_url.rstrip('/'))}/history" if self.cfg.site_url else ""
+        self.say("🧾 <b>What I've done</b>\n" + ("\n".join(lines) + "\n\nTimes are in UTC." if lines else "\nNothing yet. Send /scan or a bank statement to start.") + site
+                 + ("\n✅ Checked: nobody has changed this history." if self.store.log_intact() else "\n🚨 The history was altered."))
 
     def _trial(self, rest):
         m = re.fullmatch(r"(.+?)\s+(\d{4}-\d{2}-\d{2})(?:\s+(\S+))?", rest)
