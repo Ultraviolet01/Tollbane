@@ -66,11 +66,25 @@ def find_reference(text):
     return ""
 
 
+def _unwrapped(lines):
+    """Mail programs cut long lines at about 75 letters. A line that ends only because the next word didn't fit goes on in the next one."""
+    out, width = [], 0
+    for ln in lines:
+        ln = ln.rstrip()
+        word = ln.split(" ", 1)[0]
+        if out and word and width <= 80 and width + 1 + len(word) >= 68 and not re.search(r"[.!?:;]$", out[-1]) and not re.match(r"\s|[-*•>]|\d+[.)]|[A-Z][\w ]{0,20}: ", ln):
+            out[-1] += " " + ln
+        else:
+            out.append(ln)
+        width = len(ln)
+    return out
+
+
 def _sentences(text):
     text = text.replace("’", "'")
-    text = re.split(r"\n\s*(?:On .{5,120} wrote:|-{2,} ?Original Message|From: )", text)[0]
+    text = re.split(r"\n\s*(?:On [^\n]{5,120}(?:\n[^\n]{0,80})?\s?wrote:|-{2,} ?Original Message|From: )", text)[0]
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(">")]   # drop our own quoted email
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", "\n".join(lines)) if s.strip()]
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", "\n".join(_unwrapped(lines))) if s.strip()]
 
 
 def _clear_yes(s):

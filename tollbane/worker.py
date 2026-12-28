@@ -277,12 +277,13 @@ class Worker:
             ours = [j for j in jobs if json.loads(j["payload"]).get("from", gmail.address) == gmail.address]       # sent from here, or by hand from anywhere
             if ours:
                 self._read_box(gmail, ours, mine)
-        if mine and not self.down & set(mine) and (self.store.get("mail_checked") or "")[:16] != self.store.now()[:16]:
-            self.store.put("mail_checked", self.store.now())
 
     def _read_box(self, gmail, jobs, mine):
         try:
-            for i in gmail.replies([_tag(j) for j in jobs if _tag(j)], {j["thread_id"] for j in jobs if j["route"] == "gmail" and j["thread_id"]}):
+            new = gmail.replies([_tag(j) for j in jobs if _tag(j)], {j["thread_id"] for j in jobs if j["route"] == "gmail" and j["thread_id"]})
+            if new is None:
+                return
+            for i in new:
                 if i in self.own_mail or self.store.one("SELECT 1 FROM proof WHERE external_id=?", i) or any(i == j["external_id"] for j in jobs):
                     continue
                 m = gmail.read(i)
@@ -292,6 +293,7 @@ class Worker:
                 elif job and self.store.sub(job["sub_id"])["status"] in ("waiting", "not_proven"):
                     self._judge_reply(job, m, m["text"])
             self.down.discard(gmail.address)
+            self.store.put("mail_checked", self.store.now())      # only after it really worked
         except ServiceError as e:
             self._mail_trouble(e, gmail.address)
 

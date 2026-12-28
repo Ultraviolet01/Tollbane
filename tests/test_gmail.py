@@ -65,6 +65,9 @@ def google(clock, monkeypatch):
                 part = {"mimeType": m["kind"], "body": {"data": b64(m["text"])}}
                 out = {"id": m["id"], "threadId": m["thread"], "internalDate": str(m["at"] * 1000),
                        "payload": {"mimeType": "multipart/alternative", "headers": [{"name": "From", "value": m["from"]}, {"name": "Subject", "value": m["subject"]}, *([{"name": "Authentication-Results", "value": m["checks"]}] if m["checks"] else [])], "parts": [part]}}
+            if "/gmail/v1/" in path and H.old:           # the pass has run out, whatever we think
+                H.old.pop()
+                H.sent, code, out = H.sent[:-1] if path.endswith("/send") else H.sent, 401, {"error": {"code": 401}}
             if self.command == "GET" and H.too_fast:
                 H.too_fast.pop()
                 code, out = 403, {"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded"}]}}
@@ -78,7 +81,7 @@ def google(clock, monkeypatch):
         def log_message(self, *_):
             pass
     H.tokens, H.revoked, H.sent, H.box, H.searches, H.opened = [], [], [], [], [], []
-    H.too_fast, H.gone, H.senders = [], set(), []
+    H.too_fast, H.gone, H.senders, H.old = [], set(), [], []
     H.who, H.scope, H.refresh, H.sending, H.lasting = "ada@gmail.com", f"openid email profile {READ} {SEND}", 200, 200, True
 
     def arrive(sender, subject, text, days_ago=0, receipt=True, thread="", kind="text/plain", checks=None, to=""):

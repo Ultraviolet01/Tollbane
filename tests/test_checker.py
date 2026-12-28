@@ -152,3 +152,19 @@ def test_what_comes_last_counts(words, spoken, status):
     assert judge_text(words, spoken).status == status, judge_text(words, spoken)
     if spoken:
         assert judge_call("AI: hi\nUser: " + words, words).status == status
+
+
+def test_a_sentence_cut_over_two_lines_is_one_sentence():
+    from tollbane import asks
+    from tollbane.checker import _sentences
+    ask = "Hello, thanks for writing. Please send us your account number so we can\r\nfind you.\r\n\r\nOn Mon, Dec 28, 2026 at 3:05 PM Ada Obi with a long name <\r\nada@gmail.com> wrote:\r\n\r\n> Please cancel my plan\r\n"
+    assert asks.find(ask) == [("details", "Please send us your account number so we can find you.")]
+    assert _sentences(ask)[-1].endswith("find you.")
+    yes = "Hi Ada, thank you for being with us. We confirm that your membership has been\r\ncancelled. Your reference number is TG48213."
+    assert judge_text(yes).status == "cancelled"
+    trap = "Hi Ada, thank you for being with us. We confirm your membership is cancelled\r\nonly if you pay the early termination fee of $50."
+    assert judge_text(trap).status != "cancelled"
+    lines = "Thank you\nYour plan: Gold\nWe wish you well"
+    assert _sentences(lines) == lines.split("\n")
+    talk = "User: I can see the account here and I am going to look at what I can do for\nAI: Please cancel it."
+    assert len(_sentences(talk)) == 2

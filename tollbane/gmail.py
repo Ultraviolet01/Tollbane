@@ -22,6 +22,7 @@ from .services import ServiceError, call, plain
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
 SEND = "https://www.googleapis.com/auth/gmail.send"
+# Times here are clock times. The other kind of timer stands still while the server sleeps, so an old pass would look new.
 PACE = 0.6                                                # seconds between two emails. Google allows about 110 a minute for each person
 WAITS = (20, 40, 60)                                      # Google counts by the minute, so this is long enough
 
@@ -147,7 +148,7 @@ class Gmail:
 
     def _headers(self):
         with self.lock:
-            if time.monotonic() >= self.until:
+            if time.time() >= self.until:
                 kept = next((k for k in self.home.saved if k["email"] == self.address), None)
                 if not kept:
                     raise ServiceError("Gmail isn't connected")
@@ -159,11 +160,23 @@ class Gmail:
                         self.store.log("Gmail disconnected", "error", f"Google no longer accepts the permission for {self.address}.")
                         raise ServiceError(f"Google says {self.address} needs to be connected again") from None
                     raise ServiceError(str(err)) from None    # nothing has been sent yet, so it's safe to try again
-                self.access, self.until = got["access_token"], time.monotonic() + min(int(got.get("expires_in", 3600)), 3600) - 300
+                self.access, self.until = got["access_token"], time.time() + min(int(got.get("expires_in", 3600)), 3600) - 300
             return {"Authorization": f"Bearer {self.access}"}
 
+    def _call(self, method, path, body=None):
+        """Gmail refusing our pass means nothing was done, so we get a new one and ask once more."""
+        url = f"{self.cfg.gmail_url}/gmail/v1/users/me/{path}"
+        try:
+            return call("Gmail", method, url, body, self._headers())
+        except ServiceError as err:
+            if err.code != 401:
+                raise
+        with self.lock:
+            self.until = 0
+        return call("Gmail", method, url, body, self._headers())
+
     def _get(self, path, **query):
-        return call("Gmail", "GET", f"{self.cfg.gmail_url}/gmail/v1/users/me/{path}?{urlencode(query, doseq=True)}", headers=self._headers())
+        return self._call("GET", f"{path}?{urlencode(query, doseq=True)}")
 
     def _patiently(self, ask):
         """For the scan, which has time: waits when Google says it is going too fast."""
@@ -173,7 +186,7 @@ class Gmail:
             except ServiceError as err:
                 if not err.slow:
                     raise
-                self.pause = max(self.pause, time.monotonic() + wait)      # nobody starts another email until then
+                self.pause = max(self.pause, time.time() + wait)      # nobody starts another email until then
                 time.sleep(wait)
         try:
             return ask()
@@ -207,7 +220,7 @@ class Gmail:
 
         def one(i):
             with gate:
-                time.sleep(max(PACE, self.pause - time.monotonic()))
+                time.sleep(max(PACE, self.pause - time.time()))
             try:
                 return self._patiently(partial(self.read, i))
             except ServiceError as err:
@@ -218,10 +231,10 @@ class Gmail:
                 yield got
 
     def replies(self, tags, threads):
-        """Messages about our requests, from anyone but the person. At most once a minute."""
-        if time.monotonic() < self.looked:
-            return []
-        self.looked = time.monotonic() + 60
+        """Messages about our requests, from anyone but the person. At most once a minute: None means it is too soon to ask again."""
+        if time.time() < self.looked:
+            return None
+        self.looked = time.time() + 60
         ids = self.search("{" + " ".join(f'subject:"{t}"' for t in tags) + "}", 100) if tags else []
         for thread in threads:
             try:
@@ -246,7 +259,7 @@ class Gmail:
             except (ServiceError, KeyError, ValueError):
                 pass                                      # it still arrives, as a new email
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-        got = call("Gmail", "POST", f"{self.cfg.gmail_url}/gmail/v1/users/me/messages/send", {"raw": raw, **more}, self._headers())
+        got = self._call("POST", "messages/send", {"raw": raw, **more})
         return got.get("id", ""), got.get("threadId", "")
 
 

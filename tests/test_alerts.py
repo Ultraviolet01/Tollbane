@@ -143,3 +143,42 @@ def test_our_own_notes_are_not_read_as_receipts(house, google):  # noqa: F811
     with_google(house)
     finish_scan(house, me(house))
     assert all("-from:me" in q for q in google.searches if "newer_than" in q)
+
+
+def test_an_old_pass_after_the_server_slept_is_replaced(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    google.old.append(1)                                                     # Gmail refuses the send: nothing went out
+    approve(house, clock, b, app)
+    assert [m["To"] for m in google.sent] == ["help@fitgym.com"] and app.store.one("SELECT status FROM jobs")["status"] == "waiting"
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
+    google.old.append(1)
+    later(house, clock, app, seconds=61)
+    assert app.store.sub(1)["status"] == "cancelled" and not app.store.one("SELECT 1 FROM activity WHERE action='inbox check failed'")
+
+
+def test_an_hour_asleep_ends_the_pass(house, clock, google, monkeypatch):  # noqa: F811
+    from tollbane import gmail
+    b, app = asked(house, clock)
+    box = app.bot.services.gmail.boxes[0]
+    box._headers()
+    before, real = len(google.tokens), gmail.time.time
+    box._headers()
+    assert len(google.tokens) == before
+    monkeypatch.setattr(gmail.time, "time", lambda: real() + 3600)          # only the clock on the wall has moved
+    box._headers()
+    assert len(google.tokens) == before + 1
+
+
+def test_last_checked_is_only_about_checks_that_worked(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    good = app.store.get("mail_checked")
+    for _ in range(3):
+        google.old += [1, 1]
+        later(house, clock, app, seconds=61)
+        house.tick()                                                         # too soon to ask again, which proves nothing
+    assert app.store.get("mail_checked") == good
+    assert len(app.store.all("SELECT 1 FROM activity WHERE action='inbox check failed'")) == 1
+    google.old.clear()
+    later(house, clock, app, seconds=61)
+    assert app.store.get("mail_checked") == app.store.now()

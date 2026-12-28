@@ -68,7 +68,7 @@ class Bot:
 
     def alert(self, subject, text, buttons=None, path="/home", mail=""):
         """News they should get even when they aren't looking: in Telegram, or else in an email from their own Gmail to itself."""
-        if self.tells != "email" or time.monotonic() - self.seen < 10:      # the page they have open shows it already
+        if self.tells != "email" or time.time() - self.seen < 10:      # the page they have open shows it already
             return self.say(text, buttons)
         body = mail or unescape(re.sub(r"<[^>]+>", "", text)).replace("paste it here", "paste it in Tollbane") + f"\n\nOpen it: {self.cfg.site_url.rstrip('/')}{path}"
         try:

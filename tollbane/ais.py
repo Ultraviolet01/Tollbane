@@ -31,8 +31,8 @@ class Gemini(Asker):
     @property
     def private(self):
         """May it see people's emails? Asked of Google itself, once an hour."""
-        if time.monotonic() >= self.checked:
-            self.checked = time.monotonic() + 3600
+        if time.time() >= self.checked:
+            self.checked = time.time() + 3600
             try:
                 self._post(self.asks_plan, {"contents": [{"role": "user", "parts": [{"text": "Say ok"}]}], "generationConfig": {"maxOutputTokens": 50}}, 20)
                 self.paid = True
@@ -187,7 +187,7 @@ class Turns:
     def _each(self, ais, what, *args, until=lambda _: True):
         errors, spare = [], None
         for ai in ais:
-            if time.monotonic() < self.rest.get(ai.name, 0) or ais is self.readers and not ai.private:
+            if time.time() < self.rest.get(ai.name, 0) or ais is self.readers and not ai.private:
                 continue
             try:
                 out = getattr(ai, what)(*args)
@@ -198,7 +198,7 @@ class Turns:
             except AIError as err:
                 errors.append(str(err))
                 if not re.search(r"too long|unreadable|refusal|max_tokens|SAFETY|MAX_TOKENS", str(err)):
-                    self.rest[ai.name] = time.monotonic() + self.REST["paused" if "paused" in str(err) else "other"]
+                    self.rest[ai.name] = time.time() + self.REST["paused" if "paused" in str(err) else "other"]
         if spare is not None:
             return spare
         raise AIError("paused: no AI is available" if not errors or any("paused" in e for e in errors) else errors[-1])

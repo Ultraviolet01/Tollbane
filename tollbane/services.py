@@ -145,8 +145,8 @@ class Mailroom(AgentMail):
 
     def inbound(self):
         with self.lock:
-            if time.monotonic() >= self.next:
-                self.next = time.monotonic() + self.EVERY
+            if time.time() >= self.next:
+                self.next = time.time() + self.EVERY
                 try:
                     self.last = super().inbound()
                 except ServiceError as err:

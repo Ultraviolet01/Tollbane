@@ -201,7 +201,7 @@ class Room:
         self.house, self.person, self.session, self.token = house, person, session, form_token(session)
         self.me = house.app(person["id"])
         self.bot, self.store, self.worker, self.cfg = self.me.bot, self.me.store, self.me.worker, self.me.cfg
-        self.form, self.bot.seen = {}, time.monotonic()
+        self.form, self.bot.seen = {}, time.time()
 
     @classmethod
     def finds(cls, path):

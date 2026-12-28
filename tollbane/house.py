@@ -338,9 +338,9 @@ class House:
 
     def care(self, background=True):
         """Keeps Box up to date: what was erased, what was learned, and the daily backup. Called every few seconds."""
-        if not self.box or self.busy() or time.monotonic() < self.next_care:
+        if not self.box or self.busy() or time.time() < self.next_care:
             return
-        self.next_care = time.monotonic() + 600           # also how long to wait after trouble
+        self.next_care = time.time() + 600           # also how long to wait after trouble
         self.carer = threading.Thread(target=self._care, daemon=True)
         self.carer.start()
         if not background:
