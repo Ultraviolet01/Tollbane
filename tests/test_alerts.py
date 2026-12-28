@@ -219,3 +219,26 @@ def test_being_woken_reads_the_reply_to_the_end_before_it_sleeps_again(house, cl
         assert r.status == 200
     s.shutdown()
     assert app.store.sub(1)["status"] == "cancelled" and notes(google)[0]["Subject"] == "Fitgym: cancelled"
+
+
+def test_a_company_that_takes_days_is_still_heard(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    for _ in range(9):
+        later(house, clock, app, days=1)
+    assert [m["Subject"] for m in notes(google)] == ["Fitgym hasn't replied yet"] * 2                    # after 3 and 7 days
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
+    later(house, clock, app, minutes=5)
+    assert app.store.sub(1)["status"] == "cancelled" and notes(google)[-1]["Subject"] == "Fitgym: cancelled"
+
+
+def test_silence_is_said_a_few_times_and_the_end_too(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    said = []
+    for day in range(1, 90):
+        before = len(notes(google))
+        later(house, clock, app, days=1)
+        said += [(day, m["Subject"]) for m in notes(google)[before:] if "Fitgym" in m["Subject"]]
+    assert [d for d, s in said if "hasn't replied yet" in s] == [3, 7, 14] and [d for d, s in said if "never replied" in s] == [60]
+    assert "It isn't cancelled" in [m for m in notes(google) if "never replied" in m["Subject"]][0].get_content()

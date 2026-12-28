@@ -228,14 +228,17 @@ def test_replies(ready):
     assert sub(ready)["status"] == "cancelled"
 
 
-def test_silence_offers_one_follow_up(ready):
+def test_silence_offers_a_follow_up_after_3_and_7_days(ready):
     ready.worker.services.mail = Mail()
     cancel(ready)
     ready.press("Approve")
     ready.later(seconds=20)
     ready.later(days=4)
-    ready.later(days=4)
+    ready.later(days=1)
     assert ready.said().count("hasn't replied") == 1
+    ready.later(days=3)
+    ready.later(hours=1)
+    assert ready.said().count("hasn't replied") == 2
 
 
 def test_doing_it_by_hand_is_labelled_honestly(ready):

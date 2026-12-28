@@ -111,7 +111,9 @@ def test_a_call_that_never_started_is_not_a_talk(house, clock):
     assert (sub["status"], sub["requested_at"], sub["route"]) == ("active", None, None) and not app.store.all("SELECT * FROM proof")
     clock.forward(days=3)
     house.tick()
-    assert line.rung == 1 and "let this number call out" in house.telegram.sent[-1]["text"] and "I'll call them" in house.telegram.sent[-1]["buttons"][0]["text"]
+    said = [m for m in house.telegram.sent if "let this number call out" in m["text"]]
+    assert line.rung == 1 and len(said) == 1 and "I'll call them" in said[0]["buttons"][0]["text"]
+    assert "You chose to cancel Fitgym, but it isn’t done yet" in house.telegram.sent[-1]["text"]      # three days later it isn't forgotten
     assert "Call them yourself" in sign_in(house, OWNER).get("/sub/1/reach").text
 
 

@@ -320,7 +320,7 @@ def store(sub, shop, note, token):
 <div>{press(f"It’s not through {who}", f"/sub/{i}/direct", token, "text", busy="Looking up…")}</div>'''
 
 
-def reach(sub, known, token, practice, searched, routes, connect=False, note="", paypal=None, place=None, senders=(), many=False, about=""):
+def reach(sub, known, token, practice, searched, routes, connect=False, site="", note="", paypal=None, place=None, senders=(), many=False, about=""):
     i, name = sub["id"], e(sub["company"])
     known = dict(known) if known else {}
     web = known.get("added_by") == "web"
@@ -356,7 +356,9 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
         mine = "".join(option("mail", "gmail", f"Send from {e(a)}", known.get("email"), seen + "Choose the address that’s on your account", n == 0, sender=a) for n, a in enumerate(senders))
     else:
         mine = option("mail", "gmail", f"Send from {e(senders[0])}" if many and senders else "Send from your Gmail", known.get("email"), seen + "Best. Companies trust the email on your account", True)
-    items = (offer + mine
+    together = (f'<li class="item">{tint("globe")}<div style="flex:1 1 240px;min-width:0"><h2 class="h3">On their website, together</h2><p class="any">{e(site)}</p><p class="s">You sign in on their page. Tollbane finds the cancel button, and asks before it presses</p></div>'
+                + link("Have a look", f"/sub/{i}/web", "white") + "</li>") if site else ""
+    items = (offer + mine + together
              + option("mail", "own", "Send it yourself", known.get("email"), "Opens in your email app, already written", not offer and "gmail" not in can)
              + option("mail" if practice else "send", "email", "By email" if practice else "Let Tollbane’s address write", known.get("email"),
                       seen + ("Best for proof" if practice else "Some companies will refuse this"), practice)
@@ -370,6 +372,26 @@ def reach(sub, known, token, practice, searched, routes, connect=False, note="",
     return f'''{back()}<div class="col g16">{two(f"Cancel {name}.", "<em>Here’s how to reach them.</em>")}<p class="p p17">{text}</p></div>{f'<p class="band row g12 p17">{icon("history", 21)}<span class="fill">{e(about)}</span></p>' if about else ""}{careful(note)}<ul class="col g12">{items}</ul>
 <details class="note"{"" if practice or known.get("email") else " open"}><summary style="cursor:pointer">{check}<u>{"Use a different contact" if practice or known.get("email") else "Add their support email"}</u></summary><form class="wrapf g12" style="padding-top:14px" method="post" action="/sub/{i}/contact"><input type="hidden" name="token" value="{token}">
 <label class="field" style="flex:1 1 260px"><span class="sr">Email address, or phone number starting with +</span><input name="contact" required maxlength="200" placeholder="Email, or phone starting with +"></label><button class="btn">Use this</button></form></details>'''
+
+
+def site(sub, v, start, token, note=""):
+    """Their own website, in a browser on our server that the person watches and uses."""
+    i, name = sub["id"], e(sub["company"])
+    act = lambda label, do, kind="", ic="", busy="": press(label, f"/sub/{i}/web", token, kind, ic, busy, do=do)
+    if not v:
+        steps_ = (("You sign in", f"{e(start)} opens in a private browser on Tollbane’s server. You see it live and sign in yourself."), ("Tollbane finds the button", "Plain code follows links like “Billing”. It never presses pay, pause, upgrade or “keep my plan”."),
+                  ("You say yes", "Each press that could cancel is shown to you first. One yes is one press."), ("Their page is your proof", "Tollbane saves what their page says. Without a clear “cancelled”, it isn’t cancelled."))
+        rows = "".join(f'<li class="row g16" style="align-items:flex-start"><span class="tile">{n}</span><div class="fill"><h2 class="h3">{t}</h2><p class="p p17">{x}</p></div></li>' for n, (t, x) in enumerate(steps_, 1))
+        return f'''{back("How to reach them", f"/sub/{i}/reach")}{two(f"Cancel {name}", "<em>on their website.</em>")}{careful(note)}<ol class="lines">{rows}</ol>
+<p class="note row g12">{icon("lock", 21)}<span class="fill"><strong>About your password.</strong> What you type goes through Tollbane’s server straight to {e(start)}. It isn’t saved, and the browser forgets everything when it closes. If you’d rather not, choose email instead.</span></p>
+{act(f"Open {e(start)}", "open", "big full", "globe", "Opening…")}<p class="s center">Some sites refuse browsers like this one. Then you can still cancel by email or by yourself.</p>'''
+    return f'''{back("How to reach them", f"/sub/{i}/reach")}<div class="site" data-site="/sub/{i}/web" data-token="{token}"><p class="row g12 where">{icon("lock", 19)}<strong class="fill any" data-host>{e(v.host or start)}</strong><span class="s">Live</span></p>
+<p class="note" role="status" data-note{"" if v.note else " hidden"}>{e(v.note)}</p>
+<img class="live" data-live src="/sub/{i}/web/shot" width="390" height="640" alt="Their website. Tap it to press something.">
+<form class="row g8 keys" data-keys autocomplete="off"><input data-words type="text" placeholder="Tap a box above, then type here" aria-label="Type on their page" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn">Type</button></form>
+<div class="wrapf g8 keys"><button class="btn white" type="button" data-key="next">Next box</button><button class="btn white" type="button" data-key="enter">Enter</button><button class="btn white" type="button" data-key="delete">Delete</button><button class="btn white" type="button" data-scroll="-1">Up</button><button class="btn white" type="button" data-scroll="1">Down</button><button class="btn white" type="button" data-back>Back</button></div></div>
+{act("Find the cancel button", "find", "big full", "search", "Looking…")}<div class="wrapf g12">{act("This page says it’s cancelled", "done", "white", "check", "Checking…")}{act("Close their site", "close", "text")}</div>
+<p class="s">Nothing you type is saved. It closes by itself after a few minutes without you.</p>'''
 
 
 def call_them(sub, known, who, token, about="", note="", form=None, problem="", mic=False):
@@ -418,6 +440,11 @@ def approve(sub, a, payload, token, cfg, note="", awake=True):
     if payload["route"] == "own":
         return own_email(sub, a, payload, token)
     i, name, warn = sub["id"], e(sub["company"]), ""
+    if payload["route"] == "web":
+        return f'''{back("Back to their site", f"/sub/{i}/web")}{two("Press this", f"for <em>{name}?</em>")}{careful(note)}<div class="split"><div class="card"><dl class="mailto" style="margin:0"><dt>On</dt><dd class="any">{e(payload["page"])}</dd><dt>Press</dt><dd><strong>“{e(payload["button"])}”</strong></dd></dl>
+<img class="live" src="/sub/{i}/web/shot" width="390" height="640" alt="Their page right now"></div><div class="col g12">
+{press("Yes, press it", f"/approve/{a['id']}", token, "big full", "check", "Pressing…", nonce=a["nonce"], answer="yes")}{press("No, don’t press it", f"/approve/{a['id']}", token, "white big full", nonce=a["nonce"], answer="no")}
+<div class="band col g8"><h2 class="h3">What your yes covers</h2><p class="p p17">This one button, once, on this page. If the page has changed, nothing is pressed. No fees, pauses or offers.</p></div></div></div>'''
     if payload["route"] in ("email", "gmail"):
         first, second, act = "Send this", f"to <em>{name}?</em>", "Approve and send"
         sender = f"<dt>From</dt><dd>{e(payload['from'])}</dd>" if payload.get("from") else ""
@@ -554,6 +581,8 @@ def talk(sub, items, steps):
             second = f'<details class="whole"><summary>The second transcript, used to check this one</summary><pre class="band">{e(x["second"]["text"])}</pre></details>' if x["second"] else ""
             lines = "".join(bubble(ours, "Tollbane" if ours else name, words) for ours, words in checker.turns(x["text"]) if words.strip())
             out += f'<div class="card pad call"><div class="row g12">{tint("phone")}<div><h3 class="h3">Phone call</h3><span class="s">{when}</span></div></div>{sound}<div class="talk">{lines}</div>{second}</div>'
+        elif x["kind"] == "website":
+            out += bubble(False, f'{e(x["source"])}, {when}', x["text"] or "Their page")
         elif x["kind"] == "screenshot":
             out += f'<p class="s">You added a screenshot of what they said, {when}. It’s in the download.</p>'
         else:
@@ -705,7 +734,7 @@ def privacy(practice, gmail):
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
 <li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>When a company answers, or something waits for you, you get a message in Telegram. Without Telegram, Tollbane sends an email from your Gmail to yourself. You can turn that off in Settings.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
-<h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
+<h2>What it never does</h2><ul><li>Ask for a bank login or a card number, or save a password. If you choose to cancel on a company’s own website, you type your sign-in on their page, shown live. It passes through Tollbane’s server to them and isn’t saved.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
 <h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away, and your locked copy is overwritten. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 
 

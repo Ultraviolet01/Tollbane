@@ -336,6 +336,7 @@ class Services:
 
     def __init__(self, cfg, store, ai=None):
         self.ai = ai
+        self.web = None                                   # a browser for their website. Set by house.py
         self.gmail = None                                 # reading works in practice mode too; sending is refused by the lock
         if cfg.google_client_id and cfg.site_url:
             from .gmail import Mailboxes

@@ -10,6 +10,7 @@ from .leaks import GRACE
 from .services import ServiceError
 
 LISTEN_DAYS = 60
+SILENT = (3, 7, 14)    # days without an answer before the person is told. The first is cfg.nudge_days
 FAST = 15             # minutes to stay awake for a quick answer
 AFTER = (24, 72, 168)      # hours before the first, second and last reminder about something that is still open
 
@@ -98,6 +99,8 @@ class Worker:
             self.store.log(f"{job['route']} starting", "ok", payload.get("to", ""), job["sub_id"], job["id"])
         if job["route"] == "pack":
             return self._dispute(job)
+        if job["route"] == "web":
+            return self._press(job, payload)
         if job["route"] == "own":                        # the owner has sent it themselves
             self._set(job, "waiting")
             asks.close(self.store, job["sub_id"])
@@ -133,6 +136,36 @@ class Worker:
         sub = self.store.sub(job["sub_id"])
         self._sub(sub["id"], status="waiting", route=job["route"], requested_at=sub["requested_at"] or self.store.now())
         self.ui.started(self.store.job(job["id"]))
+
+    def _press(self, job, payload):
+        """One approved press on the company's own page. What the page says next decides, never the press itself."""
+        try:
+            if not self.services.web:
+                raise ServiceError("The browser is switched off")
+            got = self.services.web.press(job["sub_id"], payload)
+        except ServiceError as e:
+            if e.sent_maybe:
+                return self._unknown(job, str(e))
+            self._set(job, "failed", note=str(e))
+            self.store.log("web failed", "error", str(e), job["sub_id"], job["id"])
+            return None                                   # the page they have open says why
+        self.store.log("pressed on their site", "ok", f"“{payload['button']}” on {payload['page']}", job["sub_id"], job["id"])
+        verdict = checker.judge_text(got["said"]) if got["said"] else checker.Verdict(checker.NOT_PROVEN, "Their page didn’t say anything new.")
+        self._set(job, "done", note=verdict.reason)
+        done = self.save_page(job["sub_id"], job["id"], got, verdict, "company")
+        self.services.web.tell(job["sub_id"], "Pressed. Their page wants something more. Look at it, then let Tollbane look for the next button." if "never clearly" in verdict.reason else f"Pressed. {verdict.reason}", close=done)
+
+    def save_page(self, sub_id, job_id, got, verdict, by):
+        """Keeps their page as proof. It only counts as cancelled if the page says so in clear words."""
+        done = verdict.status == checker.CANCELLED
+        name = f"proof/{sub_id}-page-{self.store.now().replace(':', '')}-{hashlib.sha256(got['shot']).hexdigest()[:8]}.jpg"
+        (self.cfg.data_dir / "proof").mkdir(parents=True, exist_ok=True)
+        (self.cfg.data_dir / name).write_bytes(got["shot"])
+        self.save_proof(sub_id, job_id, "web", "website", got["page"], got["said"], verdict if done else checker.Verdict("supporting", verdict.reason), file=name)
+        if done:
+            self._sub(sub_id, route="web")
+            self.settle(sub_id, verdict, by, job_id)
+        return done
 
     def _unknown(self, job, why):
         self._set(job, "unknown", note=why)
@@ -416,12 +449,19 @@ class Worker:
         self.store.log("dispute pack ready", "ok", "Not sent. The owner takes it to the bank.", sub["id"], job["id"])
 
     def _nudge(self):
-        cutoff = iso(self.store.clock() - timedelta(days=self.cfg.nudge_days))
-        for job in self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id JOIN subscriptions s ON s.id=j.sub_id WHERE j.status='waiting' AND s.status='waiting' AND nudged=0 AND started_at<=?", cutoff):
-            self.store.run("UPDATE jobs SET nudged=1 WHERE id=?", job["id"])
-            self.store.log("no reply yet", "waiting", f"{self.cfg.nudge_days} days", job["sub_id"], job["id"])
-            self._learn(job, "silent")
-            self.ui.silent(job)
+        """Most companies take days. The person hears about the silence a few times, and once more when Tollbane stops listening."""
+        for job in self.store.all("SELECT j.*, a.payload FROM jobs j JOIN approvals a ON a.id=j.approval_id JOIN subscriptions s ON s.id=j.sub_id WHERE j.status='waiting' AND s.status='waiting' AND j.nudged<? AND j.started_at<=?",
+                                  len(SILENT) + 1, iso(self.store.clock() - timedelta(days=self.cfg.nudge_days))):
+            days = (self.store.clock() - datetime.strptime(job["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).days
+            steps = [self.cfg.nudge_days, *SILENT[1:], LISTEN_DAYS]
+            now = sum(days >= d for d in steps)
+            if now <= job["nudged"]:
+                continue
+            self.store.run("UPDATE jobs SET nudged=? WHERE id=?", now, job["id"])
+            self.store.log("no reply yet", "waiting", f"{days} days", job["sub_id"], job["id"])
+            if not job["nudged"]:
+                self._learn(job, "silent")
+            self.ui.silent(job, days, over=days >= LISTEN_DAYS)
 
     def _open(self):
         """What is waiting for the person, as (kind, id, since when, hours to wait before each reminder, sentence)."""
@@ -440,7 +480,7 @@ class Worker:
                 yield "proof", s["id"], heard or s["requested_at"] or now, AFTER[1:], f"{name} never clearly said it’s cancelled, so you may still be charged."
             elif s["status"] == "waiting" and s["route"] == "self":
                 yield "self", s["id"], s["requested_at"] or now, AFTER, f"Have you cancelled {name} yet? Show Tollbane what they said, and it keeps your proof."
-            elif s["status"] == "active" and last and last["result"] == "cancel":
+            elif s["status"] == "active" and last and last["result"] in ("cancel", "yes"):
                 yield "choice", s["id"], last["at"], AFTER, f"You chose to cancel {name}, but it isn’t done yet."
 
     def _remind(self):

@@ -12,14 +12,14 @@ TITLES = {
     "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop", "signed in on the website": "You signed in on the website", "tollbane started": "Tollbane started",
     "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder", "Gmail scanned": "Scanned your Gmail", "trial guard set": "Set a trial warning",
     "gmail failed": "The email wasn’t sent", "email failed": "The email wasn’t sent", "phone failed": "The call didn’t start", "gmail may have gone out": "The email may have gone out", "email may have gone out": "The email may have gone out",
-    "phone may have gone out": "The call may have started", "service problem": "Something didn’t answer", "reminder not sent": "A reminder email didn’t send"}
+    "phone may have gone out": "The call may have started", "pressed on their site": "Pressed a button on their site", "opened their site": "Opened their site with you", "web failed": "Nothing was pressed", "web may have gone out": "The button may have been pressed", "service problem": "Something didn’t answer", "reminder not sent": "A reminder email didn’t send"}
 
 # Server notes, and steps that only repeat the one before.
 HIDDEN = ("tollbane started", "backup saved to Box", "telegram message failed", "stranger ignored", "voice note heard", "inbox check failed", "approval used", "proof saved", "second transcript made",
-          "second transcript failed", "evidence pack made", "evidence copied to Box", "evidence not delivered", "email starting", "gmail starting", "phone starting", "Google codes saved")
+          "second transcript failed", "evidence pack made", "evidence copied to Box", "evidence not delivered", "email starting", "gmail starting", "phone starting", "web starting", "Google codes saved")
 
 ASKS = {"cancel": "Cancel", "followup": "Follow up", "answer": "Answer them", "dispute": "Prepare a dispute"}
-WAYS = {"gmail": "by email from your Gmail", "own": "by an email you send", "email": "by email", "phone": "by phone"}
+WAYS = {"gmail": "by email from your Gmail", "own": "by an email you send", "email": "by email", "phone": "by phone", "web": "on their website"}
 FOUND = {"email": "email", "phone": "phone number", "cancel_page": "cancel page"}
 
 

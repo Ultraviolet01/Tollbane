@@ -125,3 +125,36 @@ if (drop) {
   ["dragover", "dragleave", "drop"].forEach((n) => drop.addEventListener(n, (ev) => { ev.preventDefault(); drop.classList.toggle("over", n === "dragover"); }));
   drop.addEventListener("drop", (ev) => send(ev.dataTransfer.files[0]));
 }
+
+// Their website, live. Taps and typing go to it, and nothing is kept here.
+const site = $("[data-site]");
+if (site) {
+  const shot = $("[data-live]", site), words = $("[data-words]", site), note = $("[data-note]", site), url = site.dataset.site;
+  let mark = "", busy = 0;
+  const see = (now) => {
+    if (now.over) return location.reload();
+    if (now.error) { note.textContent = now.error; note.hidden = false; return; }
+    if (now.mark === mark) return;
+    mark = now.mark;
+    shot.src = `${url}/shot?${mark}`;
+    $("[data-host]", site).textContent = now.host;
+    note.textContent = now.note;
+    note.hidden = !now.note;
+    words.type = now.typing === "password" ? "password" : "text";
+  };
+  const send = async (what) => {
+    shot.classList.toggle("wait", ++busy > 0);
+    try {
+      const r = await fetch(`${url}/do`, { method: "POST", body: JSON.stringify(what), headers: { "X-Token": site.dataset.token } });
+      if (r.redirected || r.status === 403) return location.reload();
+      see(await r.json());
+    } catch { see({ error: "That didn’t arrive. Please try again." }); }
+    shot.classList.toggle("wait", --busy > 0);
+  };
+  shot.addEventListener("click", (ev) => { const b = shot.getBoundingClientRect(); send({ do: "tap", x: (ev.clientX - b.left) / b.width, y: (ev.clientY - b.top) / b.height }); });
+  $("[data-keys]", site).addEventListener("submit", (ev) => { ev.preventDefault(); if (words.value) send({ do: "type", text: words.value }); words.value = ""; });
+  all("[data-key]").forEach((b) => b.addEventListener("click", () => send({ do: "key", key: b.dataset.key })));
+  all("[data-scroll]").forEach((b) => b.addEventListener("click", () => send({ do: "scroll", way: +b.dataset.scroll })));
+  $("[data-back]", site).addEventListener("click", () => send({ do: "back" }));
+  setInterval(async () => { if (document.hidden || busy) return; try { const r = await fetch(`${url}/state`, { cache: "no-store" }); if (r.redirected) return location.reload(); see(await r.json()); } catch { /* offline for a moment */ } }, 1500);
+}

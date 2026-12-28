@@ -27,6 +27,7 @@ class Config:
     vapi_phone_id: str = field(default_factory=lambda: _env("VAPI_PHONE_ID"))
     call_countries: str = field(default_factory=lambda: _env("TOLLBANE_CALLS", "+1"))      # a free Vapi number can only ring the US
     deepgram_url: str = field(default_factory=lambda: _env("DEEPGRAM_URL"))
+    browser: str = field(default_factory=lambda: _env("TOLLBANE_BROWSER"))      # cancelling on their website: owner, everyone, or empty for nobody
     box_url: str = field(default_factory=lambda: _env("BOX_URL"))
     ai_order: str = field(default_factory=lambda: _env("AI_ORDER", "gemini,okeymeta,groq"))      # who reads. The next one takes over when one can't answer
     ai_search: str = field(default_factory=lambda: _env("AI_SEARCH", "claude,gemini,okeymeta,groq"))      # who looks up how to cancel, on the web

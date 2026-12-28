@@ -17,7 +17,7 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 2. It finds repeat charges, trials about to charge you, trials that became paid, price rises, double charges, and charges after cancelling.
 3. It looks up how to cancel on the company's own website, and shows you where it found it. If it can't find a contact, it asks you. If Apple, Google Play or Amazon takes the payments, it sends you there instead of emailing the wrong company. It warns you when leaving may cost a fee, and shows the company's own cancel link if an email has one.
 4. You press **Approve** on the exact email or call. One yes allows one action, once.
-5. It emails the company. It can also phone it, if you add a number that can call out to Vapi. Without one, it helps you make the call from your own phone: what to say, what to refuse, and a place to keep the result. **Stop** works until the email leaves, and during a call.
+5. It emails the company. Or you cancel **on their website, together**: a browser on the Sprite opens the company's own page, you sign in yourself, plain code finds the cancel button, and each press needs its own yes. It can also phone the company, if you add a number that can call out to Vapi. Without one, it helps you make the call from your own phone: what to say, what to refuse, and a place to keep the result. **Stop** works until the email leaves, and during a call.
 6. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
 7. You get an evidence pack, and the owner's is copied to Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
 
@@ -33,6 +33,7 @@ It runs in the same program as the bot, so both show the same thing and use the 
 - **Gmail is needed, Telegram is optional.** Both can be changed in Settings.
 - **Box** does three jobs. **Proof:** the owner's receipts and evidence, one folder for each company. **Memory:** how each company behaved (which way worked, how long it took, what tricks it tried), shared between everybody without names, emails or prices. **Backup:** a locked copy of every account, once a day. Box can't read it, and only the owner's recovery code (in Settings) opens it.
 - **A new server:** set `BOX_URL`, run `python -m tollbane restore` and type the recovery code.
+- **When a company takes days:** Tollbane listens for 60 days. It tells you after 3, 7 and 14 days without an answer and offers a follow-up, and says so when it stops.
 - **Voice notes:** in Telegram you can say “cancel my Netflix”. Deepgram turns it into words, and plain code matches the company. A voice note can start a request, but never approve one.
 - **More than one Gmail:** each person can connect up to 3 (`TOLLBANE_GMAILS`). The same company on two of them stays two subscriptions, and each request leaves from the Gmail that's on that account.
 - **The first scan** starts by itself, and then once a week. It also looks right after a cancelled subscription would have charged you. "Scan Gmail" on the website or `/scan` in Telegram looks at once, and the weekly scan can be turned off in Settings.
@@ -67,6 +68,7 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
 - AI can suggest a contact, but plain code only accepts one that is written on the company's own website, and you see it before you approve.
 - AI can only lower a result to "Not proven". It can never raise one.
 - Fees, pauses, upgrades and offers cannot be approved at all.
+- The browser for company websites opens only that company's site and the places it uses to sign people in. It can't reach the Sprite's own connectors or any private address. What you type is passed on, never saved, and the browser forgets everything when it closes. A press works only on the exact button and page you approved.
 - If a send might have gone out, it asks you. It never repeats it by itself.
 - Every step is saved in a history the database refuses to edit, and changes to it are detectable.
 - Strangers get no answers. When sign-ups are open, each person only ever sees their own room.
@@ -89,14 +91,16 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
    Requests without your webhook secret are refused.
 6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
 7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
-8. Weekly scans, reminders and replies need the Sprite awake too. It stays up for 15 minutes after each email, and then sleeps when nobody is using it. Have a timer open `https://your-sprite-url/wake` every 5 minutes. [cron-job.org](https://cron-job.org) does this for free. `.github/workflows/wake.yml` is a spare: put your own address in it, but GitHub can run it hours late, and pauses it after 60 days without a change. On Sprites 2 you can use a Sprite automation instead.
+8. To let people cancel on company websites, run `bash deploy/browser.sh` once, and set `TOLLBANE_BROWSER` to `owner` or `everyone`.
+9. Weekly scans, reminders and replies need the Sprite awake too. It stays up for 15 minutes after each email, and then sleeps when nobody is using it. Have a timer open `https://your-sprite-url/wake` every 5 minutes. [cron-job.org](https://cron-job.org) does this for free. `.github/workflows/wake.yml` is a spare: put your own address in it, but GitHub can run it hours late, and pauses it after 60 days without a change. On Sprites 2 you can use a Sprite automation instead.
 
 To run on your own computer instead: set the same values and use `python -m tollbane`.
 
 ## Known limits
 
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
-- It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
+- It can't cancel in app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
+- Some websites refuse a browser that runs on a server, or ask for a puzzle. Then you can still use email or do it yourself.
 - It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
 - To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
@@ -144,7 +148,7 @@ Only this one counted: a clear yes, with a reference, from the address the reque
 **What it found wrong**
 
 - The first reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
-- The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer, which was then checked and woke it every 5 minutes, is described in step 8 of "Run it on a Sprite".
+- The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer, which was then checked and woke it every 5 minutes, is described in step 9 of "Run it on a Sprite".
 
 ## Other checks we ran
 
@@ -172,7 +176,7 @@ All on 27 and 28 December 2026.
 
 ## Tests
 
-There are 354 automated tests. They need no accounts and contact nobody.
+There are 373 automated tests. They need no accounts and contact nobody.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
@@ -186,3 +190,4 @@ There are 354 automated tests. They need no accounts and contact nobody.
 | Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |
 | Backups are locked and bring everything back | `test_box.py` |
 | Reminders go only to you, and stop | `test_alerts.py` |
+| On company websites: only approved presses, nothing typed is kept, no way to our own keys | `test_visit.py`, `test_gate.py`, `test_site.py` |

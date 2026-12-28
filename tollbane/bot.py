@@ -460,6 +460,8 @@ class Bot:
             sender = f"<b>From:</b> {e(payload['from'])}\n" if route == "gmail" else ""
             cc = f"\n<b>Cc:</b> {e(payload['cc'])}" if payload.get("cc") else ""
             card = f"{sender}<b>To:</b> {e(to)}{cc}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>{other_address(payload)}"
+        elif route == "web":
+            card = f"<b>On:</b> {e(payload['page'])}\n<b>Press:</b> “{e(payload['button'])}”"
         else:
             card = (f"<b>Call:</b> {e(to)}\nI'll say I'm an AI and that the call is recorded, give your name and account email, and ask to cancel. "
                     + ("" if self.cfg.practice or phone.is_open(to, self.store.clock()) else "It's outside office hours there, so nobody may answer. ") +
@@ -467,7 +469,7 @@ class Bot:
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
-        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
+        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) {'on their website' if route == 'web' else 'by email' if route == 'gmail' else f'by {route}'}.\n\n{card}\n\n"
                  + (f"⚠️ {e(billing.warning(self.store, sub))}\n\n" if billing.warning(self.store, sub) else "") + "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
     def _decide(self, kind, approval_id, nonce, mid):
@@ -481,6 +483,8 @@ class Bot:
             return self._edit(mid, "✅ Approved. Preparing the dispute pack…")
         if job["route"] == "own":
             return self._edit(mid, "✅ Good. I'll keep track of it.")
+        if job["route"] == "web":
+            return self._edit(mid, "✅ Approved. Pressing it now. Look at their page in Tollbane.")
         what = "Sending the email" if job["route"] in ("email", "gmail") else "Calling"
         self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
 
@@ -873,8 +877,12 @@ class Bot:
             return
         self.say(f"⏳ <b>{self._name(job)}</b>: {e(verdict.reason)} I'm still waiting.")
 
-    def silent(self, job):
-        self.alert(f"{self._plain(job)} hasn't replied yet", f"🔇 <b>{self._name(job)}</b> hasn't replied in {self.cfg.nudge_days} days.", [[b("✉️ Follow up", f"follow:{job['sub_id']}")]], f"/sub/{job['sub_id']}")
+    def silent(self, job, days, over=False):
+        name, path = self._name(job), f"/sub/{job['sub_id']}"
+        rows = [[b("✉️ Follow up", f"follow:{job['sub_id']}")], [b("I'll handle it", f"self:{job['sub_id']}")]]
+        if over:
+            return self.alert(f"{self._plain(job)} never replied", f"🔇 <b>{name}</b> hasn't replied in {days} days, so I've stopped watching for it. It isn't cancelled. Ask again, or sort it out with them another way.", rows, path)
+        self.alert(f"{self._plain(job)} hasn't replied yet", f"🔇 <b>{name}</b> hasn't replied in {days} days. Many companies take a while, and I'm still watching. A follow-up can help.", rows, path)
 
     def verdict(self, sub, verdict):
         if verdict.status != checker.CANCELLED and self._needs(sub):
