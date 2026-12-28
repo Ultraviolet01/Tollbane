@@ -21,6 +21,10 @@ The demo plays a whole practice cancellation in the terminal. It needs no accoun
 6. A separate checker reads the answer. "You're all set!" is **Not proven**. It needs a clear yes from the company's own address, or a call with a clear yes, a reference number, and two transcripts that agree.
 7. You get an evidence pack, and the owner's is copied to Box. Later it reminds you to check that billing stopped, and prepares a dispute letter if it didn't.
 
+## How it fits together
+
+![Tollbane's architecture, from a statement and Gmail to a proven cancellation](docs/architecture.png)
+
 ## The website
 
 It runs in the same program as the bot, so both show the same thing and use the same approval lock.
