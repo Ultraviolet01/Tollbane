@@ -6,10 +6,38 @@ An agent on Telegram, with a website, that finds subscriptions wasting your mone
 
 ## See it now
 
+**Live site:** https://tollbane-b7rha.sprites.app. Please read [the note about Google's warning](#googles-warning-when-you-sign-in) before you sign in.
+
+**On your own computer, without any account:**
+
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
     .venv/bin/python -m tollbane demo
 
 The demo plays a whole practice cancellation in the terminal. It needs no accounts and contacts nobody.
+
+## Google's warning when you sign in
+
+**A note for the judges.** When you connect Gmail on the live site, Google first shows this page:
+
+![Google's page: "Google hasn't verified this app"](docs/google-warning.png)
+
+*(The developer's email address is covered in this picture.)*
+
+**Why it appears.** Tollbane reads receipts and sends the emails you approve, so it asks for access to Gmail. Google wants to review every app that does this, and that includes a security assessment. Tollbane is a few days old and hasn't been through that review. The page means "not reviewed yet". It doesn't mean Google found a problem.
+
+**If you're happy to go on:** press **Advanced**, then **Go to tollbane-b7rha.sprites.app (unsafe)**, and tick both boxes.
+
+**What you allow, and what you don't:**
+
+- Tollbane can read your mail and send mail. It keeps the company, price and date of what you pay for, and the company replies that are your proof.
+- It can't change or delete your mail. It never asks Google for that.
+- To find what you pay for, the text of your receipts is read by an AI service, on plans where it isn't used to train AI.
+- It writes to a company only after you approve the exact email.
+- You can disconnect in Settings, or in your [Google account](https://myaccount.google.com/connections). "Erase everything" deletes your data and cancels the permission.
+
+**If you'd rather not connect your Gmail**, that's fine. Run the demo above, which needs no accounts, or read [the test with real email](#tested-with-real-email).
+
+Until the review is done, Google also limits Tollbane to 100 people.
 
 ## What it does
 
@@ -58,7 +86,7 @@ Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send
 3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
 4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
 
-While the Google app is in testing, only people on its test list can use it, up to 100. Opening it to everyone needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
+While your Google app is in testing, only people on its test list can use it, up to 100. Once you publish it, anyone can sign in past [Google's warning](#googles-warning-when-you-sign-in), still up to 100 people. Removing the warning and the limit needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
 
 Only the owner can also let Tollbane write from its own address or phone. Guests never can.
 
