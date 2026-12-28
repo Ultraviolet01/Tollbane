@@ -35,6 +35,7 @@ It runs in the same program as the bot, so both show the same thing and use the 
 - **Overview, Approvals and Settings** are in the sidebar. Approvals shows what is waiting for you, approved and rejected.
 - **Who can sign in:** only you, until you set `TOLLBANE_SIGNUPS=open`. Then anyone can join, up to 50 people.
 - **Guests:** each has a separate database, approvals and history. They get practice mode until you set both `TOLLBANE_MODE` and `TOLLBANE_GUESTS` to `live`, and have a daily limit on AI use.
+- **Reminders:** when a company answers or something waits for you, you get a message in Telegram. Without Telegram, Tollbane emails you from your own Gmail to yourself, which is the only email it sends without a yes. It can be turned off in Settings.
 - **Leaving:** "Erase everything" deletes an account straight away and cancels the Gmail permission.
 
 ## Real requests
@@ -99,6 +100,74 @@ To run on your own computer instead: set the same values and use `python -m toll
 - To look up how to cancel, the company's name is sent to Anthropic, which searches the web, or to one of the others if it is not available.
 - A statement you send passes through Telegram. PDFs that need AI are also sent to an AI, with long card numbers hidden.
 
+## Tested with real email
+
+On 28 December 2026 the live site was tested with two real Gmail accounts. One was the customer. The other played the company, "Testgym", which is made up, so no real subscription was touched. Names and addresses are left out here.
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 09:39:11 | Read a made-up bank statement and found Testgym, up from $19.99 to $24.99 a month |
+| 09:40:55 | The customer pressed **Cancel it** |
+| 09:41:08 | Searched the web for a contact, found none it could trust, and asked instead of guessing |
+| 09:42:33 | Showed the exact email and asked for a yes |
+| 09:42:37 | The customer approved it |
+| 09:42:52 | Sent the email once, from the customer's own Gmail, after the 15 seconds in which it can be stopped |
+| 14:11:32 | Found the company's reply and saved it word for word |
+| 14:11:38 | Decided: **not proven**, and the customer needs to answer |
+
+What it sent:
+
+> Please cancel my Testgym subscription and stop all future charges. […] Please reply with: 1. A clear statement that it has been cancelled 2. A reference number 3. The date it ends. I don't want a pause, a discount or a different plan. If there is a fee, please tell me before doing anything.
+
+What came back:
+
+> Hello, thanks for writing. Please send us your account number so we can find you.
+
+A reply is not a cancellation, so Tollbane didn't call it one. It told the customer: "They need more details."
+
+**What was kept:** the approval with the exact email, the reply with a SHA-256 fingerprint, and every step with its time. Afterwards the history was checked and was unchanged, and the locked backup in Box was opened and held the same records.
+
+**What it found wrong:** the reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
+
+**Not tested with real email yet:** sending the customer's answer, and the last step, where a clear "it's cancelled" becomes **Proven**. The automated tests cover both.
+
+## Other checks we ran
+
+All on 27 and 28 December 2026.
+
+| What | How | Result |
+| --- | --- | --- |
+| Reading Gmail | Two real accounts | 311 emails checked in the first. 201 in the second, with 11 charges and 6 trials or plans found |
+| Reading receipts and replies | 12 made-up emails and 12 made-up company replies | OkeyMeta 12/12 and 12/12, twice. Gemini 12/12 and 11/12. Groq 9/12 and 9/12, where its speed limit caused the 3 missed replies |
+| Phone call | A practice call on Vapi, with an AI playing the company. No company was phoned | The company offered a 3-month pause. Tollbane's caller refused it, asked again and got the reference FG48213 |
+| Judging that call | The saved recording, turned into text a second time by Deepgram | Two separate transcripts agree on FG48213: **cancelled**. The first try wrongly said "not proven" because of the refused offer, which is now fixed |
+| Backup | The locked copy was brought back from Box into an empty folder | It matched the live data |
+| Private pages | `/setup`, `/home`, `/sub/1`, `/export` and `/history` opened on the live site without signing in | Every one sent the visitor to the sign-in page |
+
+**Mistakes the checks found, now fixed**
+
+- A stranger's post on a company's own forum was offered as its cancel page. Forums are now ignored, because scammers leave fake support numbers there.
+- The yearly total left out charges in a second currency.
+- A sentence that a mail program cut over two lines, like "has been / cancelled", could be missed.
+
+**Not done yet**
+
+- No real company has been phoned. That needs a paid phone number, so people get the call helper for their own phone.
+- No real company has been asked to cancel by email. The live test used a made-up one.
+
 ## Tests
 
+There are 351 automated tests. They need no accounts and contact nobody.
+
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
+
+| Promise | Checked in |
+| --- | --- |
+| One yes allows one action, once, and Stop works | `test_flow.py`, `test_real.py` |
+| "You're all set!" is never proof | `test_checker.py` |
+| Contacts come only from the company's own pages | `test_contact.py` |
+| What a company asks for reaches you, and you answer it | `test_asks.py` |
+| People never see each other's data | `test_web.py`, `test_asks.py` |
+| Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |
+| Backups are locked and bring everything back | `test_box.py` |
+| Reminders go only to you, and stop | `test_alerts.py` |
