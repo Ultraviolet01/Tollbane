@@ -1,0 +1,145 @@
+"""News and reminders for people who aren't looking: in Telegram, or by email from their own Gmail to itself."""
+import re
+
+import pytest
+
+from test_gmail import YES, build, finish_scan, google, me, with_google  # noqa: F401
+from test_web import ADA, sign_in
+from tollbane.gmail import Mailboxes
+
+FIT = b"Date,Description,Amount\n2026-10-03,FITGYM,-40.00\n2026-11-03,FITGYM,-40.00\n2026-12-03,FITGYM,-40.00\n"
+
+
+@pytest.fixture
+def house(tmp_path, clock, google):  # noqa: F811
+    return build(tmp_path, clock, google)
+
+
+def away(app):
+    app.bot.seen = float("-inf")
+
+
+def later(house, clock, app, **by):
+    clock.forward(**by)
+    for g in app.bot.services.gmail.boxes:
+        g.looked = 0
+    away(app)
+    house.tick()
+
+
+def asked(house, clock):
+    """Ada, with Gmail and no Telegram, has asked Fitgym to cancel."""
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    b.get("/add").upload(FIT)
+    b.post("/sub/1/cancel")
+    b.post("/account", name="Ada Obi", email="ada@gmail.com", next="/sub/1/reach")
+    b.post("/sub/1/contact", contact="help@fitgym.com")
+    b.post("/sub/1/route", route="gmail")
+    return b, app
+
+
+def approve(house, clock, b, app):
+    a = app.store.one("SELECT * FROM approvals ORDER BY id DESC")
+    b.post(f"/approve/{a['id']}", nonce=a["nonce"], answer="yes")
+    later(house, clock, app, seconds=16)
+    return a
+
+
+def notes(google):  # noqa: F811
+    return [m for m in google.sent if m["To"] == "ada@gmail.com"]
+
+
+def test_the_page_says_it_is_watching_and_does_not_ask_for_a_paste(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    later(house, clock, app, seconds=61)
+    page = b.get("/sub/1").text
+    assert "watching your Gmail for their reply" in page and "Last checked" in page and "You’ll get an email when they answer" in page
+    assert "paste it below" not in page and "<details class=\"whole\"><summary>Did they answer somewhere else?" in page
+
+
+def test_the_answer_is_emailed_from_them_to_them_only(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    assert len(google.sent) == 1 and google.sent[0]["To"] == "help@fitgym.com" and not notes(google)
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", YES, thread="th1", receipt=False)
+    later(house, clock, app, seconds=61)
+    (note,) = notes(google)
+    assert note["Subject"] == "Fitgym: cancelled" and "ada@gmail.com" in note["From"] and google.senders[-1] == "ada@gmail.com"
+    body = note.get_content()
+    assert "https://t.example/sub/1" in body and "FG48213" in body and "<" not in body and "turn it off in Settings" in body
+    assert "TB-" not in body + note["Subject"]                              # so it is never taken for a reply
+    import inspect
+    assert list(inspect.signature(Mailboxes.remind).parameters) == ["self", "subject", "body"]
+
+
+def test_no_email_while_they_are_looking_or_when_it_is_off(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    approve(house, clock, b, app)
+    b.get("/sub/1")                                                          # the page is open
+    google.arrive("Fitgym <help@fitgym.com>", "Re: cancel", "Please tell us your account number.", thread="th1", receipt=False)
+    clock.forward(seconds=61)
+    app.bot.services.gmail.boxes[0].looked = 0
+    house.tick()
+    assert not notes(google) and app.store.sub(1)["status"] != "cancelled"
+    assert "Turn off" in b.get("/settings").text
+    b.post("/alerts", on="no")
+    later(house, clock, app, days=2)
+    assert not notes(google) and app.bot.tells == ""
+
+
+def test_what_is_left_open_is_mentioned_again_but_not_for_ever(house, clock, google):  # noqa: F811
+    b, app = asked(house, clock)
+    later(house, clock, app, hours=2)
+    assert not notes(google)
+    later(house, clock, app, hours=2)
+    (note,) = notes(google)
+    a = app.store.one("SELECT * FROM approvals ORDER BY id DESC")
+    assert "waiting for your yes" in note["Subject"] and f"/approve/{a['id']}" in note.get_content()
+    for _ in range(12):
+        later(house, clock, app, minutes=30)
+    assert len(notes(google)) == 1
+    google.sent.clear()
+    b.post("/sub/1/self")                                                    # they do it themselves, and forget
+    for _ in range(24 * 12):
+        later(house, clock, app, hours=1)
+    assert [m["Subject"] for m in notes(google) if "Have you cancelled Fitgym yet" in m["Subject"]] == ["Have you cancelled Fitgym yet? Show Tollbane what they said, and it keeps your proof."] * 3
+
+
+def test_several_things_are_one_message(house, clock, google):  # noqa: F811
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    b.get("/add").upload(FIT + FIT.split(b"\n", 1)[1].replace(b"FITGYM", b"STREAMBOX"))
+    b.post("/account", name="Ada Obi", email="ada@gmail.com", next="/home")
+    for i in (1, 2):
+        b.post(f"/sub/{i}/cancel")
+    later(house, clock, app, hours=25)
+    (note,) = notes(google)
+    text = note.get_content()
+    assert note["Subject"] == "2 things are waiting for you" and "Fitgym" in text and "Streambox" in text and len(re.findall("https://", text)) == 2
+    b.post("/sub/1/keep")
+    b.post("/sub/2/keep")
+    later(house, clock, app, days=9)
+    assert not [m for m in notes(google)[1:] if "chose to cancel" in m.get_content()]
+
+
+def test_with_telegram_it_is_said_there_with_buttons(house, clock, google):  # noqa: F811
+    b = sign_in(house, ADA)
+    with_google(house, b)
+    app = house.app(ADA)
+    finish_scan(house, app)
+    b.get("/add").upload(FIT)
+    b.post("/account", name="Ada Obi", email="ada@gmail.com", next="/home")
+    b.post("/sub/1/cancel")
+    later(house, clock, app, hours=25)
+    last = house.telegram.sent[-1]
+    assert "You chose to cancel Fitgym" in last["text"] and last["buttons"][0]["callback_data"] == "cancel:1" and not notes(google)
+
+
+def test_our_own_notes_are_not_read_as_receipts(house, google):  # noqa: F811
+    with_google(house)
+    finish_scan(house, me(house))
+    assert all("-from:me" in q for q in google.searches if "newer_than" in q)

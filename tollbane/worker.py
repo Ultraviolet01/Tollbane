@@ -10,6 +10,7 @@ from .leaks import GRACE
 from .services import ServiceError
 
 LISTEN_DAYS = 60
+AFTER = (24, 72, 168)      # hours before the first, second and last reminder about something that is still open
 
 
 def _tag(job):
@@ -21,6 +22,7 @@ class Worker:
     def __init__(self, store, cfg, services, ui):
         self.store, self.cfg, self.services, self.ui = store, cfg, services, ui
         self.down, self.own_mail = set(), set()
+        self.look = None                                  # when to see what is still open
         self.saved = lambda: None                         # set by house.py: something worth keeping has changed
         self.lesson = lambda *_: None                     # set by house.py: (job, sub, how it ended, days, trick)
 
@@ -37,6 +39,7 @@ class Worker:
             self._guard(self._follow_call, job)
         self._read_mail()
         self._nudge()
+        self._remind()
         for r in self.store.all("SELECT * FROM reminders WHERE done=0 AND due<=?", now[:10]):
             self.store.run("UPDATE reminders SET done=1 WHERE id=?", r["id"])
             if spots.outdated(self.store, r):
@@ -274,6 +277,8 @@ class Worker:
             ours = [j for j in jobs if json.loads(j["payload"]).get("from", gmail.address) == gmail.address]       # sent from here, or by hand from anywhere
             if ours:
                 self._read_box(gmail, ours, mine)
+        if mine and not self.down & set(mine) and (self.store.get("mail_checked") or "")[:16] != self.store.now()[:16]:
+            self.store.put("mail_checked", self.store.now())
 
     def _read_box(self, gmail, jobs, mine):
         try:
@@ -410,3 +415,43 @@ class Worker:
             self.store.log("no reply yet", "waiting", f"{self.cfg.nudge_days} days", job["sub_id"], job["id"])
             self._learn(job, "silent")
             self.ui.silent(job)
+
+    def _open(self):
+        """What is waiting for the person, as (kind, id, since when, hours to wait before each reminder, sentence)."""
+        now = self.store.now()
+        for a in self.store.all("SELECT a.*, s.company FROM approvals a JOIN subscriptions s ON s.id=a.sub_id WHERE a.status='pending' AND a.expires_at>?", now):
+            yield "yes", a["id"], a["created_at"], (3,), f"{a['company']} is waiting for your yes. It runs out at {a['expires_at'][11:16]} UTC, and nothing is sent without it."
+        for s in self.store.all("SELECT * FROM subscriptions WHERE status IN ('active','waiting','not_proven')"):
+            if self.store.one("SELECT 1 FROM approvals WHERE sub_id=? AND status='pending' AND expires_at>?", s["id"], now) or self.store.one("SELECT 1 FROM jobs WHERE sub_id=? AND status IN ('queued','sending','calling')", s["id"]):
+                continue
+            name, asked = s["company"], asks.still(self.store, s["id"]) if s["status"] != "active" else []
+            last = self.store.one("SELECT at, result FROM activity WHERE sub_id=? AND action IN ('choice','approved') ORDER BY id DESC", s["id"])
+            if asked:
+                yield "needs", s["id"], asked[0]["at"], AFTER, f"{name} needs an answer from you before it can be cancelled."
+            elif s["status"] == "not_proven":
+                heard = self.store.one("SELECT max(at) at FROM activity WHERE sub_id=?", s["id"])["at"]
+                yield "proof", s["id"], heard or s["requested_at"] or now, AFTER[1:], f"{name} never clearly said it’s cancelled, so you may still be charged."
+            elif s["status"] == "waiting" and s["route"] == "self":
+                yield "self", s["id"], s["requested_at"] or now, AFTER, f"Have you cancelled {name} yet? Show Tollbane what they said, and it keeps your proof."
+            elif s["status"] == "active" and last and last["result"] == "cancel":
+                yield "choice", s["id"], last["at"], AFTER, f"You chose to cancel {name}, but it isn’t done yet."
+
+    def _remind(self):
+        """Something they haven't dealt with is mentioned again, a few times at most, and all in one message."""
+        now = self.store.clock()
+        if self.look and now < self.look:
+            return
+        self.look = now + timedelta(minutes=5)
+        before, after, due = self.store.get("reminded") or {}, {}, []
+        for kind, i, since, hours, text in self._open():
+            key = f"{kind}:{i}:{since}"
+            age = (now - datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)).total_seconds() / 3600
+            passed, said = sum(age >= h for h in hours), before.get(key, 0)
+            after[key] = max(passed, said)
+            if passed > said:
+                due.append((kind, i, text))
+        if after != before:
+            self.store.put("reminded", after)             # first, so a problem while sending never repeats it
+        if due:
+            self.ui.remind(due)
+            self.store.log("reminder sent", "ok", " ".join(text for *_, text in due)[:400])

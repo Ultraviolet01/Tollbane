@@ -1,6 +1,7 @@
 """Google: signing in, and the person's own Gmail.
 
 Tollbane may read Gmail to find receipts and company replies, and send an email once it is approved.
+The only email that needs no approval is a reminder from the person's own address to that same address.
 It can't change or delete anything: it never asks Google for that.
 """
 import base64
@@ -129,6 +130,12 @@ class Mailboxes:
         if not box:
             raise ServiceError("That Gmail account is no longer connected")
         return box.send(payload)
+
+    def remind(self, subject, body):
+        """A note from the main Gmail to itself. It can't go to anyone else: there is no address to give."""
+        box = next(iter(self.boxes), None)
+        if box:
+            box.send({"name": "Tollbane", "from": box.address, "to": box.address, "subject": subject, "body": body})
 
 
 class Gmail:

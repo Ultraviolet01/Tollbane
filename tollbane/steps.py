@@ -12,7 +12,7 @@ TITLES = {
     "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop", "signed in on the website": "You signed in on the website", "tollbane started": "Tollbane started",
     "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder", "Gmail scanned": "Scanned your Gmail", "trial guard set": "Set a trial warning",
     "gmail failed": "The email wasn’t sent", "email failed": "The email wasn’t sent", "phone failed": "The call didn’t start", "gmail may have gone out": "The email may have gone out", "email may have gone out": "The email may have gone out",
-    "phone may have gone out": "The call may have started", "service problem": "Something didn’t answer"}
+    "phone may have gone out": "The call may have started", "service problem": "Something didn’t answer", "reminder not sent": "A reminder email didn’t send"}
 
 # Server notes, and steps that only repeat the one before.
 HIDDEN = ("tollbane started", "backup saved to Box", "telegram message failed", "stranger ignored", "voice note heard", "inbox check failed", "approval used", "proof saved", "second transcript made",
@@ -34,8 +34,8 @@ def title(r):
         return "You said yes" if r["result"] == "yes" else "You said no"
     if r["action"] == "choice":
         return {"cancel": "You chose to cancel", "keep": "You kept it"}.get(r["result"], "You weren’t sure")
-    if r["action"] == "weekly scan":
-        return f"Turned the weekly scan {r['result']}"
+    if r["action"] in ("weekly scan", "reminders by email"):
+        return f"Turned {'the ' if r['action'] == 'weekly scan' else ''}{r['action']} {r['result']}"
     return TITLES.get(r["action"]) or r["action"][:1].upper() + r["action"][1:]
 
 

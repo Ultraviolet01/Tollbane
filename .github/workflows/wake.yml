@@ -1,9 +1,9 @@
-# Tollbane's server sleeps when nobody uses it. This wakes it four times a day,
+# Tollbane's server sleeps when nobody uses it. This wakes it about once an hour,
 # so weekly scans, reminders and company replies are handled on time.
 name: Wake Tollbane
 on:
   schedule:
-    - cron: "17 1,7,13,19 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 permissions: {}
 jobs:

@@ -37,7 +37,7 @@ MONTHS = "January February March April May June July August September October No
 GOOGLE = ('<svg aria-hidden="true" width="20" height="20" viewBox="0 0 48 48"><path fill="#4285F4" d="M45 24.5c0-1.6-.1-2.800-.4-4H24v7.500h12c-.2 2-1.500 5-4.500 7l6.600 5.200C42.700 36.700 45 31.100 45 24.500"/>'
           '<path fill="#34A853" d="M24 46c6 0 11-2 14.600-5.400l-7-5.400c-1.800 1.300-4.300 2.200-7.600 2.200-5.900 0-10.800-3.900-12.600-9.200l-7.200 5.500C7.900 41 15.300 46 24 46"/><path fill="#FBBC05" d="M11.400 28.200c-.5-1.300-.7-2.700-.7-4.200s.3-2.900.7-4.200l-7.100-5.600C2.800 17.100 2 20.500 2 24s.8 6.900 2.300 9.800z"/>'
           '<path fill="#EB4335" d="M24 10.600c4.100 0 6.900 1.800 8.500 3.300l6.200-6C35 4.300 30 2 24 2 15.300 2 7.900 7 4.300 14.200l7.100 5.600C13.200 14.500 18.100 10.600 24 10.600"/></svg>')
-READS = "Tollbane reads receipts to find what you pay for, and company replies to your requests. It sends an email only after you approve it. It can’t change or delete anything."
+READS = "Tollbane reads receipts to find what you pay for, and company replies to your requests. It writes to a company only after you approve it. It can’t change or delete anything."
 
 
 # small parts -----------------------------------------------------------------------------------------
@@ -162,7 +162,7 @@ def connect(token, before=False):
     return flow(None if before else 0, (head("Gmail is", "disconnected.", "Tollbane can’t read or send anything now. What it already found is kept, and waits here until you connect again or erase it.") if before else
                                         head("One more step:", "your Gmail.", "It’s how Tollbane finds what you pay for, and how it writes to companies as you."))
                 + f'''<div class="card pad">{google_button("Connect Gmail")}{WARNING}<ul class="col g12"><li class="row g12">{icon("check", 21)}<span>Reads receipts and company replies</span></li>
-<li class="row g12">{icon("check", 21)}<span>Sends an email only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Can’t change or delete your email</span></li></ul></div>
+<li class="row g12">{icon("check", 21)}<span>Writes to a company only after your yes</span></li><li class="row g12">{icon("check", 21)}<span>Can’t change or delete your email</span></li></ul></div>
 <div class="wrapf g12" style="justify-content:center">{press("Sign out", "/logout", token, "text")}{link("Erase my account", "/erase", "text")}</div>''')
 
 
@@ -473,7 +473,10 @@ def needs(sub, items, known, token, words="", problem=""):
 <ul class="col g12">{cards}</ul>{own + write if only_them else write + own}{paste_box(sub, token, "Did they write again? Paste it here")}'''
 
 
-def waiting(sub, known, token, note, inbox="", shop=None):
+TELLS = {"telegram": " You’ll get a message in Telegram when they answer.", "email": " You’ll get an email when they answer."}
+
+
+def waiting(sub, known, token, note, inbox="", shop=None, watched=False, tells=""):
     name, i = e(sub["company"]), sub["id"]
     if sub["route"] == "self" and shop:
         return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting for you")}{two(f"Cancel {name}", f"<em>with {shop[0]}.</em>")}<p class="p p17">{shop[2]} Then show Tollbane what they said.</p>{link(f"Open {shop[0]}", shop[1], "big", "globe", attrs='target="_blank" rel="noopener noreferrer"')}</div>
@@ -483,10 +486,11 @@ def waiting(sub, known, token, note, inbox="", shop=None):
         go = link("Open their cancel page", page, "big", "globe", attrs='target="_blank" rel="noopener noreferrer"') if page.startswith("https://") else ""
         return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting for you")}{two(f"Cancel {name}", "<em>your way.</em>")}<p class="p p17">Cancel on their website or app, or in your App Store or Google Play subscriptions. Then show Tollbane what they said.</p>{go}</div>
 {paste_box(sub, token)}<div>{press("Let Tollbane do it instead", f"/sub/{i}/cancel", token, "white", busy="Looking up…")}</div>'''
+    paste = paste_box(sub, token, "Paste what they wrote" if watched else "Did they reply to you instead? Paste it here")
     if inbox:
         note += f" If they reply only to you, forward it to {inbox}."
     return f'''{back()}<div class="col g16 start">{pill("idle", "Waiting")}{two(f"Waiting for {name}.", "<em>Sent isn’t cancelled.</em>")}
-<p class="p p17">{e(note)}{" You’ll get a message in Telegram when they answer." if inbox or sub["route"] not in ("own", "gmail", "called") else ""}</p></div>{paste_box(sub, token, "Did they reply to you instead? Paste it here")}
+<p class="p p17">{e(note)}{TELLS.get(tells, "") if watched or inbox or sub["route"] not in ("own", "gmail", "called") else ""}</p></div>{f'<details class="whole"><summary>Did they answer somewhere else?</summary>{paste}</details>' if watched else paste}
 <div>{press("Ask again in writing", f"/sub/{i}/followup", token, "white", "mail")}</div>'''
 
 
@@ -620,13 +624,13 @@ def history(days, intact):
 <p class="s center">Times are in UTC. The latest 200 steps are shown. The download has every one, server notes included.</p>'''
 
 
-def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None, backup=None):
+def settings(person, last, box, profile, token, gmails, most, google, telegram, owner, weekly=None, alerts=True, backup=None):
     def row(ic, title, badge, text, *buttons):
         return f'<li class="item">{tint(ic)}<div style="flex:1 1 240px;min-width:0"><div class="wrapf" style="gap:6px 12px;align-items:center"><h2 class="h3">{title}</h2>{badge}</div><p class="p any">{text}</p></div><div class="acts">{"".join(buttons)}</div></li>'
     on = pill("yes", "Connected")
     who = f'@{e(person["username"])}' if person["username"] else "Your chat with the bot"
     if gmails:
-        mail = "".join(row("mail", e(a), on, "Reads receipts and replies, and sends only after your yes", press("Remove" if len(gmails) > 1 else "Disconnect", "/gmail/remove", token, "text", email=a)) for a in gmails)
+        mail = "".join(row("mail", e(a), on, "Reads receipts and replies, and writes to a company only after your yes", press("Remove" if len(gmails) > 1 else "Disconnect", "/gmail/remove", token, "text", email=a)) for a in gmails)
         mail += (row("mail", "Another Gmail?", "", f"You can connect up to {most}, if some of your subscriptions use a different address", link("Add", "/google?next=/settings", "white")) if len(gmails) < most
                  else f'<li class="p">You’ve connected {most} Gmails, which is the most. Remove one to add another. What it found stays.</li>')
     elif google:
@@ -640,6 +644,9 @@ def settings(person, last, box, profile, token, gmails, most, google, telegram, 
         on_, when = weekly
         look = row("clock", "Weekly scan", pill("yes", "On") if on_ else pill("idle", "Off"), (f"Looks for new subscriptions and price rises. Next one {day(when.isoformat())}" if when else "Looks for new subscriptions and price rises every week")
                    if on_ else "Tollbane only looks when you press Scan Gmail", press("Turn off" if on_ else "Turn on", "/weekly", token, "white", on="no" if on_ else "yes"))
+    if telegram or gmails:
+        look += (row("clock", "Reminders", pill("yes", "On"), "In your Telegram chat, when a company answers or something waits for you") if telegram else
+                 row("clock", "Reminders", pill("yes", "On") if alerts else pill("idle", "Off"), "An email from your Gmail to yourself, when a company answers or something waits for you", press("Turn off" if alerts else "Turn on", "/alerts", token, "white", on="no" if alerts else "yes")))
     more = (look + row("check", "Your details", "", f'{e(profile["name"])}, {e(profile["email"])}' if profile else "The name and email companies know you by", link("Change" if profile else "Add", "/account", "white"))
             + row("file", "Bank statement", "", f"Covers up to {day(last['end'], True)}. The file wasn’t kept" if last else "Catches payments that never sent a receipt", link("Send one", "/add", "white"))
             + (row("lock", "Evidence copies", pill("yes", "On"), "Every receipt is also saved to your Box") if box else "")
@@ -697,7 +704,7 @@ def privacy(practice, gmail):
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
-<li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
+<li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>When a company answers, or something waits for you, you get a message in Telegram. Without Telegram, Tollbane sends an email from your Gmail to yourself. You can turn that off in Settings.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
 <h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away, and your locked copy is overwritten. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 
@@ -748,7 +755,7 @@ def landing(signed_in, bot_url, practice, closed, google=False):
 {faq("Is it cancelling real subscriptions?", "Very soon. For now a made-up company replies, so you can try every step safely.") if practice else ""}
 {faq("Can it do anything without asking me?", "No. The approval lock is ordinary code. The AI can’t approve, send or cancel anything, and fees or offers can’t be approved at all.")}
 {faq("Do I have to connect my bank?", "No. You send a statement as a CSV or PDF. Tollbane never asks for a bank login.")}
-{faq("What does it do in my Gmail?", "It reads receipts to find what you pay for, reads company replies to your requests, and sends an email only after you approve it. It can’t change or delete anything, and you can disconnect it at any time." if google else "Nothing yet. Soon you can connect Gmail so it can find receipts for you, and send a request from your own address after you approve it.")}
+{faq("What does it do in my Gmail?", "It reads receipts to find what you pay for, reads company replies to your requests, and writes to a company only after you approve it. It can’t change or delete anything, and you can disconnect it at any time." if google else "Nothing yet. Soon you can connect Gmail so it can find receipts for you, and send a request from your own address after you approve it.")}
 {faq("What if a company only takes calls?", "You call from your own phone, and Tollbane tells you what to say, what to refuse and what to ask for. Then it keeps the result with everything else.")}
 {faq("How do I leave Tollbane?", "One button in Settings. No call, no survey, no offers.")}</div></div></section>
 <section class="end"><div class="wrap col mid g30">{two("Stop paying for things", "you <em>don’t use.</em>", "xl", "h2")}<p class="lead">{"No password. No bank login. Just connect your Gmail." if google else "No password. No bank login. Just your Telegram."}</p>{cta}</div></section></main>

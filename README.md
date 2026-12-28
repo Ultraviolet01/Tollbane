@@ -84,7 +84,7 @@ Only the owner can also let Tollbane write from its own address or phone. Guests
    Requests without your webhook secret are refused.
 6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
 7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
-8. Weekly scans, reminders and replies need the Sprite awake too. `.github/workflows/wake.yml` opens `/wake` four times a day: put your own address in it. GitHub pauses this after 60 days without a change to the repository. On Sprites 2 you can use a Sprite automation instead.
+8. Weekly scans, reminders and replies need the Sprite awake too. `.github/workflows/wake.yml` opens `/wake` about once an hour: put your own address in it. GitHub pauses this after 60 days without a change to the repository. On Sprites 2 you can use a Sprite automation instead.
 
 To run on your own computer instead: set the same values and use `python -m tollbane`.
 

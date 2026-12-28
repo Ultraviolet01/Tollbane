@@ -4,8 +4,9 @@ import json
 import re
 import secrets
 import shutil
+import time
 from datetime import date, datetime, timedelta
-from html import escape as e
+from html import escape as e, unescape
 
 from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, spots, steps, voice
 from .ai import AIError
@@ -44,6 +45,7 @@ class Bot:
         self.about = lambda sub: ""                       # set by house.py: what is known about this company
         self.may_listen = lambda: True                    # set by house.py for guests: voice notes cost money too
         self.forget = lambda: None                        # set by house.py: signs the owner out everywhere
+        self.seen = float("-inf")                         # when they last had the website open. Set by web.py
 
     # sending ------------------------------------------------------------------
 
@@ -58,6 +60,21 @@ class Bot:
             return self.tg.send(self.cfg.chat, text, buttons)
         except ServiceError as err:                       # Telegram being down must not stop the work
             self.store.log("telegram message failed", "error", str(err))
+
+    @property
+    def tells(self):
+        """Where news reaches them when they aren't looking: telegram, email, or nowhere."""
+        return "telegram" if self.cfg.chat else "email" if not self.cfg.practice and self.gmails and self.store.get("mail_alerts", True) else ""
+
+    def alert(self, subject, text, buttons=None, path="/home", mail=""):
+        """News they should get even when they aren't looking: in Telegram, or else in an email from their own Gmail to itself."""
+        if self.tells != "email" or time.monotonic() - self.seen < 10:      # the page they have open shows it already
+            return self.say(text, buttons)
+        body = mail or unescape(re.sub(r"<[^>]+>", "", text)).replace("paste it here", "paste it in Tollbane") + f"\n\nOpen it: {self.cfg.site_url.rstrip('/')}{path}"
+        try:
+            self.services.gmail.remind(subject, body + "\n\nTollbane sent this from your Gmail to yourself. You can turn it off in Settings.")
+        except ServiceError as err:
+            self.store.log("reminder not sent", "error", str(err))
 
     def _edit(self, message_id, text, buttons=None):
         try:
@@ -484,8 +501,8 @@ class Bot:
         if not open_:
             return False
         said = "\n\n".join(f"<b>{asks.TITLES[n['kind']]}</b>\n“{e(n['quote'])}”\n{asks.ADVICE[n['kind']].replace(' below', '')}" for n in open_)
-        self.say(f"🙋 <b>{e(sub['company'])} needs something from you</b>\n{self.tag}It isn't cancelled yet.\n\n{said}",
-                 [[b("✍️ Answer them", f"answer:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]])
+        self.alert(f"{sub['company']} needs something from you", f"🙋 <b>{e(sub['company'])} needs something from you</b>\n{self.tag}It isn't cancelled yet.\n\n{said}",
+                 [[b("✍️ Answer them", f"answer:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]], f"/sub/{sub['id']}")
         return True
 
     def _dispute(self, sub):
@@ -695,6 +712,10 @@ class Bot:
         """Called when a Gmail scan ends."""
         if alone and not found and not seen:
             return                                        # a weekly look that found nothing is not worth a message
+        if alone and self.tells == "email":
+            names = list(dict.fromkeys([self.store.sub(f["sub_id"])["company"] for f in found] + [s["company"] for s in seen]))
+            return self.alert("Your weekly scan found something", "", mail=f"Tollbane checked {emails} new email{'s' if emails != 1 else ''} and found something to look at:\n\n" + "\n".join(f"- {n}" for n in names[:20])
+                              + f"\n\nDecide here: {self.cfg.site_url.rstrip('/')}/home")
         self.say(("🗓 <b>Your weekly scan found something.</b>\n" if alone else "") + f"✅ I checked {emails} email{'s' if emails != 1 else ''} in your Gmail. I keep only the company, price and date." + ("" if alone else " I'll look again every week." if self.store.get("weekly", True) else ""))
         if found or not seen:
             self._report(found)
@@ -813,7 +834,10 @@ class Bot:
     # called by the worker -----------------------------------------------------
 
     def _name(self, job):
-        return e(self.store.sub(job["sub_id"])["company"])
+        return e(self._plain(job))
+
+    def _plain(self, job):
+        return self.store.sub(job["sub_id"])["company"]
 
     def started(self, job):
         if job["route"] in ("own", "gmail"):
@@ -830,12 +854,12 @@ class Bot:
         self._edit(job["message_id"], text, rows) if job["message_id"] else self.say(text, rows)
 
     def failed(self, job, why):
-        self.say(f"⚠️ <b>{self._name(job)}</b>: that didn't work. {e(why)}\nNothing was cancelled.",
-                 ([[b("📞 I'll call them, show me what to say", f"ring:{job['sub_id']}")]] if job["route"] == "phone" else []) + [[b("Try another way", f"cancel:{job['sub_id']}")]])
+        self.alert(f"{self._plain(job)}: that didn't work", f"⚠️ <b>{self._name(job)}</b>: that didn't work. {e(why)}\nNothing was cancelled.",
+                 ([[b("📞 I'll call them, show me what to say", f"ring:{job['sub_id']}")]] if job["route"] == "phone" else []) + [[b("Try another way", f"cancel:{job['sub_id']}")]], f"/sub/{job['sub_id']}")
 
     def unknown(self, job, why):
-        self.say(f"❓ <b>{self._name(job)}</b>: {e(why)}. It may or may not have gone out, so I won't repeat it on my own.\n"
-                 "If you hear from them, paste it here.", [[b("Paste their reply", f"paste:{job['sub_id']}")], [b("Ask me to try again", f"cancel:{job['sub_id']}")]])
+        self.alert(f"{self._plain(job)}: please check", f"❓ <b>{self._name(job)}</b>: {e(why)}. It may or may not have gone out, so I won't repeat it on my own.\n"
+                 "If you hear from them, paste it here.", [[b("Paste their reply", f"paste:{job['sub_id']}")], [b("Ask me to try again", f"cancel:{job['sub_id']}")]], f"/sub/{job['sub_id']}")
 
     def retrying(self, job):
         at = datetime.strptime(job["run_after"], "%Y-%m-%dT%H:%M:%SZ")
@@ -850,19 +874,19 @@ class Bot:
         self.say(f"⏳ <b>{self._name(job)}</b>: {e(verdict.reason)} I'm still waiting.")
 
     def silent(self, job):
-        self.say(f"🔇 <b>{self._name(job)}</b> hasn't replied in {self.cfg.nudge_days} days.", [[b("✉️ Follow up", f"follow:{job['sub_id']}")]])
+        self.alert(f"{self._plain(job)} hasn't replied yet", f"🔇 <b>{self._name(job)}</b> hasn't replied in {self.cfg.nudge_days} days.", [[b("✉️ Follow up", f"follow:{job['sub_id']}")]], f"/sub/{job['sub_id']}")
 
     def verdict(self, sub, verdict):
         if verdict.status != checker.CANCELLED and self._needs(sub):
             return
-        name, ref = e(sub["company"]), f"\nReference: <code>{e(verdict.reference)}</code>" if verdict.reference else ""
+        path, name, ref = f"/sub/{sub['id']}", e(sub["company"]), f"\nReference: <code>{e(verdict.reference)}</code>" if verdict.reference else ""
         if verdict.status == checker.CANCELLED:
             by = "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you, not checked by me"
-            return self.say(f"🎉 <b>{name}: Cancelled</b>\n{self.tag}{by}. {e(verdict.reason)}{ref}\n\nI'll watch for new charges. {e(leaks.watch_state(self.store, sub))}.")
+            return self.alert(f"{sub['company']}: cancelled", f"🎉 <b>{name}: Cancelled</b>\n{self.tag}{by}. {e(verdict.reason)}{ref}\n\nI'll watch for new charges. {e(leaks.watch_state(self.store, sub))}.", path=path)
         if verdict.status == checker.PENDING:
             return self.say(f"⏳ <b>{name}: Waiting</b>\n{e(verdict.reason)}", [[b("Paste their reply", f"paste:{sub['id']}")]])
-        self.say(f"⚠️ <b>{name}: Not proven</b>\n{self.tag}{e(verdict.reason)}{ref}\n\nI won't call this cancelled.",
-                 [[b("✉️ Ask for written proof", f"follow:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]])
+        self.alert(f"{sub['company']}: not proven yet", f"⚠️ <b>{name}: Not proven</b>\n{self.tag}{e(verdict.reason)}{ref}\n\nI won't call this cancelled.",
+                 [[b("✉️ Ask for written proof", f"follow:{sub['id']}")], [b("I'll handle it", f"self:{sub['id']}")]], path)
 
     def evidence(self, sub, name, content, boxed):
         if not self.cfg.chat:
@@ -879,4 +903,14 @@ class Bot:
         if r["kind"] == "decide":
             rows = [[b("✂️ Cancel it", f"cancel:{r['sub_id']}"), b("👍 Keep", f"keep:{r['sub_id']}")]]
         extra = "\n📄 Please send your latest statement." if r["kind"] == "statement" else ""
-        self.say(f"⏰ {e(r['text'])}{extra}", rows)
+        self.alert("A reminder from Tollbane", f"⏰ {e(r['text'])}{extra}", rows, f"/sub/{r['sub_id']}" if r["sub_id"] else "/home")
+
+    def remind(self, items):
+        """What is still waiting for them, all in one message. Each is (kind, id, sentence)."""
+        n, site = len(items), self.cfg.site_url.rstrip("/")
+        press = {"needs": ("✍️ Answer {}", "answer"), "self": ("Show what {} said", "paste"), "proof": ("✉️ Ask {} again", "follow"), "choice": ("✂️ Cancel {}", "cancel")}
+        rows = [[b(press[kind][0].format(self.store.sub(i)["company"])[:60], f"{press[kind][1]}:{i}")] for kind, i, _ in items if kind in press][:8]
+        where = {"yes": "/approve/{}"}
+        self.alert(items[0][2] if n == 1 else f"{n} things are waiting for you", f"⏰ <b>{'Still' if n == 1 else f'{n} things are'} waiting for you</b>\n\n" + "\n".join(f"• {e(text)}" for *_, text in items)
+                   + ("\n\nSee /approvals" if any(kind == "yes" for kind, *_ in items) else ""), rows,
+                   mail="\n\n".join(f"{text}\n{site}{where.get(kind, '/sub/{}').format(i)}" for kind, i, text in items))

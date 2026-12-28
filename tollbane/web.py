@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import re
+import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
@@ -190,7 +191,7 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
-        ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
+        ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/alerts", "alerts"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
 
     # What still works before Gmail is connected.
@@ -200,7 +201,7 @@ class Room:
         self.house, self.person, self.session, self.token = house, person, session, form_token(session)
         self.me = house.app(person["id"])
         self.bot, self.store, self.worker, self.cfg = self.me.bot, self.me.store, self.me.worker, self.me.cfg
-        self.form = {}
+        self.form, self.bot.seen = {}, time.monotonic()
 
     @classmethod
     def finds(cls, path):
@@ -286,6 +287,11 @@ class Room:
     def weekly(self):
         self.store.put("weekly", self.form.get("on") == "yes")
         self.store.log("weekly scan", "on" if self.form.get("on") == "yes" else "off")
+        return go("/settings")
+
+    def alerts(self):
+        self.store.put("mail_alerts", self.form.get("on") == "yes")
+        self.store.log("reminders by email", "on" if self.form.get("on") == "yes" else "off")
         return go("/settings")
 
     def remove_gmail(self):
@@ -495,10 +501,13 @@ class Room:
         elif needs := asks.still(self.store, sub["id"]) if sub["status"] in ("waiting", "not_proven") else []:
             body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token), True
         elif sub["status"] == "waiting":
-            later = job and job["status"] == "queued"
-            note = f"Nobody answered. Tollbane calls again at {job['run_after'][11:16]} UTC on {pages.day(job['run_after'])}." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
+            later, watched = job and job["status"] == "queued", sub["route"] in ("own", "gmail") and bool(self.bot.gmails)
+            note = f"Nobody answered. Tollbane calls again at {job['run_after'][11:16]} UTC on {pages.day(job['run_after'])}." if later else (proof["reason"] if proof and proof["verdict"] == checker.PENDING else "" if watched else "Tollbane is watching for their reply." if sub["route"] not in ("own", "gmail") or self.bot.services.mail else "When they reply, paste it below.")
+            if watched and not later:
+                seen = self.store.get("mail_checked") or ""
+                note = f"{note} Tollbane is watching your Gmail for {'their next email' if note else 'their reply'}, so you don’t have to. It looks every minute while this page is open, and about once an hour when it isn’t.".strip() + (f" Last checked {seen[11:16]} UTC{'' if seen[:10] == self.store.now()[:10] else ', ' + pages.day(seen)}." if seen else "")
             inbox = self.cfg.agentmail_inbox if sub["route"] in ("own", "gmail") and self.bot.services.mail else ""
-            body, watching = pages.waiting(sub, self.bot.company(sub), self.token, note, inbox, billing.STORES.get(billing.only(self.store, sub))), sub["route"] != "self"
+            body, watching = pages.waiting(sub, self.bot.company(sub), self.token, note, inbox, billing.STORES.get(billing.only(self.store, sub)), watched, self.bot.tells), sub["route"] != "self"
         elif sub["status"] == "not_proven":
             unsure = job and job["status"] == "unknown"
             why = f"{job['note']}. It may or may not have gone out, so Tollbane won’t repeat it on its own." if unsure else proof["reason"] if proof else "There’s no proof yet."
@@ -777,6 +786,7 @@ class Room:
         return self.inside("Settings", "Settings", pages.settings(self.person, last, bool(self.bot.services.box), self.store.get("profile"), self.token,
                            self.bot.gmails, self.cfg.max_gmails, self.house.google.ready, bool(self.cfg.chat), self.person["id"] == self.house.cfg.owner_id,
                            (self.store.get("weekly", True), self.bot.scanner.next_day()) if self._can_scan() else None,
+                           self.store.get("mail_alerts", True),
                            self.house.backup_state() if self.person["id"] == self.house.cfg.owner_id else None), 800)
 
     def recovery(self):

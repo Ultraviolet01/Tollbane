@@ -124,7 +124,7 @@ class Scanner:
 
     def _look(self, gmail):
         """Reads one Gmail. Returns how many charges were new, and how many emails couldn't be opened."""
-        ids = gmail.search(f"newer_than:{DAYS}d -in:chats {LOOK}", MOST, patient=True)
+        ids = gmail.search(f"newer_than:{DAYS}d -in:chats -from:me {LOOK}", MOST, patient=True)
         seen = {r["id"] for r in self.store.all("SELECT id FROM mail_seen")}
         ids = [i for i in ids if i not in seen]
         self.total += len(ids)
