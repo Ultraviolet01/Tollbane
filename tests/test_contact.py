@@ -1,7 +1,8 @@
 """Finding how to cancel: AI may suggest, plain code checks, the owner decides."""
 import sqlite3
 
-from tollbane.ai import AIError, checked_contact
+from tollbane import ais
+from tollbane.ai import AIError, checked_contact, open_more
 from tollbane.db import Store
 
 PAGE = "https://www.streambox.com/help"
@@ -121,3 +122,15 @@ def test_older_database_gets_the_new_column(tmp_path):
     old.close()
     row = Store(tmp_path / "t.db").one("SELECT * FROM companies")
     assert row["email"] == "a@x.com" and row["cancel_url"] is None
+
+
+def test_pages_it_only_listed_are_opened_and_checked(monkeypatch):
+    listed = ["https://community.streambox.com/cancel", "https://howtocancel.com/streambox", "https://streambox.com/news", "https://docs.streambox.com/support"]
+    pages, asked = {"https://docs.streambox.com/support": "Write to help@streambox.com"}, []
+    monkeypatch.setattr(ais, "read_page", lambda url, names: asked.append(url) or ((url, pages[url]) if url in pages else None))
+    found, seen = answer(email="help@streambox.com", phone="+15555550199", cancel_page="https://streambox.com/billing"), [{"type": "web_search_tool_result", "content": [{"url": u} for u in listed]}]
+    got = checked_contact("Streambox", found, seen + open_more("Streambox", found, seen))
+    assert got == {"email": "help@streambox.com", "page": "https://docs.streambox.com/support"}        # the number and the billing page were not there
+    assert sorted(asked) == ["https://docs.streambox.com/support", "https://streambox.com/billing", "https://streambox.com/news"]
+    asked.clear()
+    assert open_more("Streambox", answer(), blocks("", "https://streambox.com/help")) == [] and not asked

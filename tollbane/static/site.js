@@ -1,6 +1,13 @@
 "use strict";
 const $ = (s, el = document) => el.querySelector(s), all = (s) => [...document.querySelectorAll(s)];
 
+// A logo that isn't there leaves the first letter showing.
+all("img[data-logo]").forEach((i) => {
+  const show = () => i.classList.toggle("on", i.naturalWidth > 0);
+  i.addEventListener("load", show);
+  show();
+});
+
 // Front page: tap a reply, see if it counts.
 all("[data-try]").forEach((b) => b.addEventListener("click", () => {
   all("[data-try]").forEach((x) => x.setAttribute("aria-pressed", x === b));

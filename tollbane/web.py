@@ -9,7 +9,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, pages, phone, reader, spots, steps
+from . import asks, billing, checker, evidence, leaks, lock, logos, ownphone, pages, phone, reader, spots, steps
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -90,11 +90,20 @@ def respond(house, method, target, headers, body=b""):
             return data({"state": row["state"] if row else "gone"})
         if path == "/gone":
             return page("Erased", pages.message("All gone.", "Take care.", "Everything Tollbane saved about you has been erased.", "Back to the website"))
+    if person and method == "GET" and path.startswith("/logo/"):      # before the lock, so a slow picture never holds up the page
+        return logo(house, person, unquote(path[6:]))
     if not person:
         if method == "GET" and Room.finds(path):
             return go("/login")
         return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if path in ("/statement", "/listen") else go("/login")
     return Room(house, person, session).respond(method, path, query, headers, body)
+
+
+def logo(house, person, key):
+    """A company's logo, only for companies in this person's own list."""
+    known = logos.whose(house.app(person["id"]).store, key)
+    picture = house.logos.get(*known) if known else b""
+    return Reply(picture, 200, logos.kind_of(picture), Cache_Control="private, max-age=604800") if picture else Reply(b"", 404, "text/plain", Cache_Control="private, max-age=3600")
 
 
 def address(house, host):
@@ -324,7 +333,7 @@ class Room:
             return go("/add")
         decide = self._decide()
         others = self.store.one("SELECT count(*) n FROM subscriptions")["n"] - len(decide)
-        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others, self._spotted(), self.house.google.ready and 0 < len(self.bot.gmails) < self.cfg.max_gmails))
+        return self.page("What we found", pages.found(info, decide, self.cfg.currency, others, self.token, self._spotted(), self.house.google.ready and 0 < len(self.bot.gmails) < self.cfg.max_gmails))
 
     def account(self, notice="", code=200):
         return self.inside("", "Your details", pages.back("Settings", "/settings") + pages.account(self.token, self.store.get("profile") or self.form, self._next(self.query), self.person["name"]), 560, notice, code)
@@ -386,7 +395,7 @@ class Room:
 
     def spot_keep(self, row):
         spots.dismiss(self.store, row)
-        return go("/home")
+        return self._back()
 
     def _late(self, sub):
         """A charge that came after the company confirmed."""
@@ -417,10 +426,10 @@ class Room:
         seen = {s["company_key"] for s, *_ in spotted}     # shown there, so not twice
         ids, order = {s["id"] for s, _ in decide}, ["not_proven", "waiting", "cancelled", "keep", "unsure", "active"]
         rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids and not (s["status"] == "active" and leaks.brand(s["company_key"]) in seen)], key=lambda s: order.index(s["status"]))
-        same = [s for s in rest if s["status"] == "cancelled" and s["currency"] == self.cfg.currency and not self._late(s)]
+        same = [s for s in rest if s["status"] == "cancelled" and not self._late(s)]
         info = {"any": bool(decide or rest or spotted), "spotted": spotted, "gmails": len(self.bot.gmails), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
-                "total": sum(leaks.yearly(s) for s, _ in decide if s["currency"] == self.cfg.currency),
-                "saved": sum(map(leaks.yearly, same)), "rest": [(s, *self._line(s)) for s in rest]}
+                "total": leaks.total([s for s, _ in decide], self.cfg.currency),
+                "saved": leaks.total(same, self.cfg.currency), "rest": [(s, *self._line(s)) for s in rest]}
         info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
         info["waiting"], info["needs"] = self._waiting(), self._needing()
         return self.inside("Overview", "Overview", pages.home(info, self.token), 940, notice, code)
@@ -561,7 +570,11 @@ class Room:
 
     def keep(self, sub):
         self.bot.keep(sub)
-        return go("/home")
+        return self._back()
+
+    def _back(self):
+        """To the list they pressed the button in, while something is left in it."""
+        return go("/found" if self.form.get("back") == "found" and (self._decide() or self._spotted()) else "/home")
 
     def cancel(self, sub):
         if sub["status"] == "cancelled" or self._leaving(sub):

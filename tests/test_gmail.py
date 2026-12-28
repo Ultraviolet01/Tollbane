@@ -1214,3 +1214,24 @@ def test_all_readers_pause_when_google_says_slow_down(monkeypatch):
     monkeypatch.setattr(gmail, "PACE", 0.05)
     assert [m["id"] for m in box.read_many("abcdef")] == list("abcdef")
     assert [i for i, at in asked if .1 < at < .29] == []
+
+
+def test_an_apps_slogan_is_not_its_name(house, google):
+    notice(google, "Your trial has started", "Lucie: Your Personal AI free trial. Then $20.00 a month", 3, "Apple <a@email.apple.com>", company="Lucie: Your Personal AI", kind="trial", amount="20.00", currency="USD", every_days=30)
+    b = with_google(house)
+    finish_scan(house, me(house))
+    page = b.get("/found").text
+    assert ">Lucie<" in page and "Lucie Your" not in page
+
+
+def test_what_a_scan_found_can_be_cancelled_or_kept_right_there(house, google):
+    notice(google, "Your trial", "Canva trial ends soon. Then $12.00 a month", 3, "Canva <a@canva.com>", company="Canva", kind="trial", amount="12.00", currency="USD", every_days=30)
+    notice(google, "Your trial", "Figma trial ends soon. Then $15.00 a month", 3, "Figma <a@figma.com>", company="Figma", kind="trial", amount="15.00", currency="USD", every_days=30)
+    b = with_google(house)
+    app = me(house)
+    finish_scan(house, app)
+    ids = {r["company"]: r["id"] for r in app.store.all("SELECT * FROM spotted")}
+    page = b.get("/found").text
+    assert all(f"/spot/{i}/{do}" in page for i in ids.values() for do in ("cancel", "keep"))
+    assert b.post(f"/spot/{ids['Figma']}/keep", back="found", follow=False).where == "/found" and "Figma" not in b.get("/found").text
+    assert b.post(f"/spot/{ids['Canva']}/keep", back="found", follow=False).where == "/home"     # nothing left in the list

@@ -71,7 +71,8 @@ mark.nb{white-space:nowrap}
 .tint{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:var(--tint)}
 .tint.on{background:var(--gold)}
 .tint.small{width:38px;height:38px}
-.tile{flex:none;display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:14px;background:var(--band);font:400 30px/1 var(--serif)}
+.tile{flex:none;display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:14px;background:var(--band);font:400 30px/1 var(--serif);position:relative;overflow:hidden}
+.tile img{position:absolute;inset:0;width:100%;height:100%;padding:8px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:inherit;opacity:0}.tile img.on{opacity:1}
 .logo{display:inline-flex;align-items:center;gap:9px;min-height:44px;text-decoration:none;font-weight:600;font-size:23px;letter-spacing:-.035em;line-height:1}
 .back{align-self:flex-start;font-weight:500;color:var(--mute);text-decoration:none;padding:10px 0;margin:-10px 0 -6px}
 .field{display:flex;flex-direction:column;gap:8px}
@@ -138,6 +139,8 @@ fieldset{border:0;margin:0;padding:0}
 .meter{height:12px;border-radius:6px;background:var(--band);overflow:hidden}
 .meter i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#ffec85,#ffd52e);transition:width .5s}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
+.choice{flex-wrap:wrap}.choice .fill{flex:1 1 180px}.choice .acts{flex:none}
+.xl.many{font-size:clamp(40px,5.6vw,80px);line-height:1.4}
 
 .heads{background:var(--tint);border-radius:18px;padding:0 18px;font-size:16px;line-height:1.5}
 .heads summary{cursor:pointer;font-weight:500;padding:13px 0}
@@ -249,6 +252,7 @@ fieldset{border:0;margin:0;padding:0}
   .tabs{width:100%}.tabs a{flex:1;justify-content:center;padding:0 6px;gap:6px}
   .sub .price{text-align:left}
   .sub .price br{display:none}
+  .choice .acts{width:100%}.choice .acts>*{flex:1}.choice .acts .btn{width:100%}
   .sub .acts{width:100%}.sub .acts>*{flex:1}.sub .acts .btn{width:100%}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

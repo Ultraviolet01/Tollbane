@@ -6,8 +6,8 @@ from urllib.parse import quote as percent
 
 import segno
 
-from . import asks, checker, leaks, ownphone, steps
-from .leaks import money, yearly
+from . import asks, checker, leaks, logos, ownphone, steps
+from .leaks import money, totals, yearly
 
 ICONS = {
     "mail": '<path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/>',
@@ -80,7 +80,8 @@ def tint(name, on=False, small=False):
 
 
 def tile(name):
-    return f'<span class="tile" aria-hidden="true">{e(name[:1].upper())}</span>'
+    """The first letter, with the logo over it when there is one."""
+    return f'<span class="tile" aria-hidden="true">{e(name[:1].upper())}<img data-logo src="/logo/{percent(logos.key_of(name), safe="")}" alt="" width="48" height="48"></span>'
 
 
 def day(iso, year=False):
@@ -232,28 +233,29 @@ def add(token, first):
     return f'{back()}{body}'
 
 
-def found(info, subs, currency, others, spotted=(), more_mail=False):
+def found(info, subs, currency, others, token, spotted=(), more_mail=False):
+    def row(i, s, where, line, price=""):
+        return (f'<li class="row g16 choice" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br><span class="p">{f"<strong>{price}</strong><br>" if price else ""}{e(line)}</span></span>'
+                f'<div class="acts">{press("Cancel it", f"/{where}/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/{where}/{s['id']}/keep", token, "white", back="found")}</div></li>')
     note = "".join(f'<p class="note">{e(n)}</p>' for n in info["notes"])
     read = (f'Checked {info["emails"]} emails. Only the company, price and date are kept.' if "emails" in info
             else f'Read {info["rows"]} payments, {day(info["start"])} to {day(info["end"], True)}. The file wasn’t kept.')
     read += ' <a href="/google?next=/settings">Add another Gmail</a>' if more_mail else ""
     more = ""
     if spotted:
-        rows = "".join(f'<li class="row g16" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br><span class="p">{e(line)}</span></span></li>'
-                       for i, (s, line, _, _) in enumerate(spotted))
-        more = f'<section class="card pad"><h2 class="sm">Trials and plans</h2><ul class="lines">{rows}</ul>{"" if subs else link("Have a look", "/home", "big full", "arrow")}</section>'
+        rows = "".join(row(i, s, "spot", line) for i, (s, line, _, _) in enumerate(spotted))
+        more = f'<section class="card pad"><h2 class="sm">Trials and plans</h2><ul class="lines">{rows}</ul></section>'
     if not subs and spotted:
-        return flow(1, head("Trials and plans", "to check.", read) + more + note)
+        return flow(1, head("Trials and plans", "to check.", read) + more + note + f'<p class="center">{link("Go to overview", "/home", "big", "arrow")}</p>')
     if not subs:
         return flow(1, head("Nothing looks", "wrong.", read) + note + f'<p class="center">{link("Go to overview", "/home", "big", "arrow")}</p>')
-    total = sum(yearly(s) for s, _ in subs if s["currency"] == currency)
-    rows = "".join(f'<li class="row g16" style="{"border-top:0;padding-top:0" if not i else ""}">{tile(s["company"])}<span class="fill"><strong class="p17">{e(s["company"])}</strong><br>'
-                   f'<span class="p">{e(why)}</span></span><strong class="p17">{money(s["cents"], s["currency"])}</strong></li>' for i, (s, why) in enumerate(subs))
+    sums = "<br>".join(f'<span class="sum">{money(*x)}</span>' for x in totals([s for s, _ in subs], currency)) or f'<span class="sum">{money(0, currency)}</span>'
+    rows = "".join(row(i, s, "sub", why, f'{money(s["cents"], s["currency"])} a {leaks.NAMES[s["period_days"]]}') for i, (s, why) in enumerate(subs))
     normal = f'<p class="p center">{others} other repeat charge{"s look" if others != 1 else " looks"} normal.</p>' if others else ""
     n = len(subs)
-    return flow(1, f'<div class="col mid g30"><h1 class="xl"><span class="sum">{money(total, currency)}</span></h1><p class="lead" style="font-size:20px;max-width:32ch">a year, on '
+    return flow(1, f'<div class="col mid g30"><h1 class="xl{" many" if "<br>" in sums else ""}">{sums}</h1><p class="lead" style="font-size:20px;max-width:32ch">a year, on '
                    f'{n} charge{"s" if n != 1 else ""} that need{"" if n != 1 else "s"} a decision from you.</p></div><section class="card pad"><ul class="lines">{rows}</ul>'
-                   f'{link("Decide one by one", "/home", "big full", "arrow")}</section>{more}{note}<p class="p center">{read}</p>{normal}')
+                   f'</section>{more}{note}<p class="center">{link("Go to overview", "/home", "big", "arrow")}</p><p class="p center">{read}</p>{normal}')
 
 
 # home ------------------------------------------------------------------------------------------------
@@ -278,8 +280,8 @@ def home(data, token):
 <div class="acts">{press("Cancel it", f"/spot/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/spot/{s['id']}/keep", token, "white")}</div></li>''' for s, line, soon, near in rows)
         return f'<section class="col g16"><div class="col g8"><h2 class="sm">{title}</h2><p class="p">{text}</p></div><ul class="col g12">{items}</ul></section>' if rows else ""
     m = len(data["needs"])
-    top = two(f"{e(data['needs'][0][0]['company'])} needs" if m == 1 else f"{m} companies need", "<em>something from you.</em>", "l") if m else two(f'{t} free trial{"s" if t != 1 else ""}', "<em>to check.</em>", "l") if t and not n else two("Worth a look.", "<em>Nothing urgent.</em>", "l") if data["spotted"] and not n else two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{money(data["total"], data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
-    saved = f'<p class="lead" style="font-size:19px">Already cancelled: <mark>{money(data["saved"], data["currency"])} a year</mark></p>' if data["saved"] else ""
+    top = two(f"{e(data['needs'][0][0]['company'])} needs" if m == 1 else f"{m} companies need", "<em>something from you.</em>", "l") if m else two(f'{t} free trial{"s" if t != 1 else ""}', "<em>to check.</em>", "l") if t and not n else two("Worth a look.", "<em>Nothing urgent.</em>", "l") if data["spotted"] and not n else two(f'{n} charge{"s need" if n != 1 else " needs"} you.', f'<em>{data["total"] or money(0, data["currency"])} a year.</em>', "l") if n else two("All caught up.", "<em>Nothing needs you.</em>", "l")
+    saved = f'<p class="lead" style="font-size:19px">Already cancelled: <mark>{data["saved"]} a year</mark></p>' if data["saved"] else ""
     cards = "".join(f'''<li class="item sub">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{e(why)}</p><p class="s">{e(data["next"](s))}</p></div>
 <p class="price"><b>{money(s["cents"], s["currency"])}</b><br> a {leaks.NAMES[s["period_days"]]}</p>
 <div class="acts">{press("Cancel it", f"/sub/{s['id']}/cancel", token, busy="Looking up…")}{press("Keep", f"/sub/{s['id']}/keep", token, "white")}{press("Not sure", f"/sub/{s['id']}/unsure", token, "text")}</div></li>''' for s, why in decide)
@@ -695,7 +697,7 @@ def privacy(practice, gmail):
 <li>The name and email you give for cancelling, what you approve, what companies reply, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
-<li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
+<li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}
 <h2>What it never does</h2><ul><li>Ask for a bank login, a card number or a password.</li><li>Sell your data or show ads. This website has no trackers.</li></ul>
 <h2>Leaving</h2><p>“Erase everything” in Settings deletes it all straight away, and your locked copy is overwritten. You can download it first.</p></div><p class="center">{link("Back to the website", "/", "white")}</p>''', 720)
 

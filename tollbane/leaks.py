@@ -16,6 +16,18 @@ def money(cents, currency):
     return f"{sign}{cents / 100:,.2f}" if sign else f"{cents / 100:,.2f} {currency}"
 
 
+def totals(subs, currency):
+    """What they cost in a year, one amount for each currency: [cents, currency], the person's own first."""
+    sums = {}
+    for s in subs:
+        sums[s["currency"]] = sums.get(s["currency"], 0) + yearly(s)
+    return sorted(([cents, c] for c, cents in sums.items() if cents), key=lambda x: (x[1] != currency, -x[0]))
+
+
+def total(subs, currency):
+    return " + ".join(money(*x) for x in totals(subs, currency))
+
+
 def brand(key):
     """"spotifypremium" and "spotify" are the same company. The same company on another Gmail (after the #) is another subscription."""
     key, on, box = key.partition("#")

@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import billing, leaks, spots
 from .ai import AIError
 from .db import iso
+from .logos import key_of
 from .reader import SYMBOLS, company_of, parse_amount, parse_date
 from .services import ServiceError
 
@@ -171,7 +172,8 @@ class Scanner:
         text = f"{m['from']}\n{m['subject']}\n{m['text'][:LETTERS]}"
         amount, currency = parse_amount(r["amount"]), r["currency"].upper()
         shown = bool(amount and amount[0] and _shows_price(text, amount[0], currency))
-        company, key = company_of(r["company"][:60])
+        full = r["company"][:60].strip()
+        company, key = company_of(re.split(r"\s+[-–—|]\s+|:\s", full)[0] or full)      # "Lucie: Your Personal AI" is Lucie
         if key == "unknown" or key not in re.sub(r"[^a-z0-9+]", "", text.lower()):
             return False
         day, cents = _day(m), amount[0] if shown else None
@@ -182,6 +184,8 @@ class Scanner:
         key = billing.owner_key(self.store, key, m["box"], day)
         if r["kind"] not in ("charge", "ended") or r["kind"] == "charge":
             billing.learn(self.store, m, company, key, day, r["kind"] == "charge")
+        if key_of(full) != plain and billing.biller(m, text) in ("apple", "google"):
+            billing.note(self.store, leaks.brand(key), "app", full, day)
         if r["kind"] != "charge":
             self._spot(r, company, key.partition("#")[2], day, f"{m['subject']}\n{m['text'][:LETTERS]}", cents, currency, period)
             return False

@@ -17,6 +17,7 @@ from .backup import Backup, code_of
 from .db import iso
 from .gmail import Google, Mailboxes
 from .leaks import brand
+from .logos import Logos
 from .memory import Memory
 from .services import Mailroom, ServiceError
 
@@ -69,6 +70,7 @@ class House:
         self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
         if self.mail:
             self.owner.bot.services.mail = self.mail      # everyone shares one inbox, and one look at it
+        self.logos = Logos(self.base / "logos")
         self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.RLock(), False, ""
         self.box = self.owner.bot.services.box
         self.memory, self.backup = Memory(self.accounts, self.box), Backup(self, self.box) if self.box else None

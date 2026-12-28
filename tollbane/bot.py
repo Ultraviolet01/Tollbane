@@ -146,10 +146,9 @@ class Bot:
         groups = {}
         for f in found:
             groups.setdefault(f["sub_id"], []).append(f)
-        yearly = sum(leaks.yearly(s) for s in map(self.store.sub, groups) if s["status"] != "cancelled"
-                     and s["currency"] == self.cfg.currency)
+        yearly = leaks.total([s for s in map(self.store.sub, groups) if s["status"] != "cancelled"], self.cfg.currency)
         if yearly:
-            self.say(f"💸 <b>{len(groups)} to look at</b>, worth about {money(yearly, self.cfg.currency)} a year.")
+            self.say(f"💸 <b>{len(groups)} to look at</b>, worth about {yearly} a year.")
         order = list(ICONS)
         for sub_id, items in groups.items():
             sub = self.store.sub(sub_id)
@@ -749,12 +748,11 @@ class Bot:
     def _status(self, _):
         count = {r["status"]: r["n"] for r in self.store.all("SELECT status, count(*) n FROM subscriptions GROUP BY status")}
         proven = self.store.one("SELECT count(*) n FROM subscriptions WHERE status='cancelled' AND confirmed_by='company'")["n"]
-        saved = sum(leaks.yearly(s) for s in self.store.all("SELECT * FROM subscriptions s WHERE status='cancelled' AND currency=? AND NOT EXISTS "
-                                                                                 "(SELECT 1 FROM leaks WHERE sub_id=s.id AND kind='after_cancel')", self.cfg.currency))
+        saved = leaks.total(self.store.all("SELECT * FROM subscriptions s WHERE status='cancelled' AND NOT EXISTS (SELECT 1 FROM leaks WHERE sub_id=s.id AND kind='after_cancel')"), self.cfg.currency)
         failed = self.store.one("SELECT count(*) n FROM jobs WHERE status IN ('failed','unknown')")["n"]
         self.say(f"📊 <b>Scoreboard</b>\n{self.tag}Proven by the company: {proven}\nConfirmed by you: {count.get('cancelled', 0) - proven}\n"
                  f"Not proven: {count.get('not_proven', 0)}\nWaiting: {count.get('waiting', 0)}\nFailed attempts: {failed}\n\n"
-                 f"Stopped so far: about {money(saved, self.cfg.currency)} a year.")
+                 f"Stopped so far: about {saved or money(0, self.cfg.currency)} a year.")
 
     def _history(self, _):
         rows, today, day, lines = steps.recent(self.store, 15)[::-1], self.store.clock().date(), "", []

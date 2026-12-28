@@ -1,6 +1,7 @@
 """Claude reads messy statements, looks up contacts and gives a second look at a yes. It never approves or cancels anything."""
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 CHARGES = {
@@ -137,7 +138,8 @@ class Claude(Asker):
             self.client.with_options(timeout=45, max_retries=0),   # Telegram waits 60 seconds for us
             FIND,
             f"Company, as named on a bank statement: {company}", CONTACT, "low", tools=WEB)
-        return checked_contact(company, found, reply.to_dict()["content"])
+        blocks = reply.to_dict()["content"]
+        return checked_contact(company, found, blocks + open_more(company, found, blocks))
 
 
 def _host(url):
@@ -156,6 +158,21 @@ def site_name(url):
 def site_names(company):
     words = re.findall(r"[a-z0-9]+", company.lower().removeprefix("the "))
     return {"".join(words[:n + 1]) for n in range(len(words))}    # planet, planetfitness; never planetfitness-cancellation
+
+
+def open_more(company, found, blocks, most=4):
+    """Often it answers without opening their pages. Then we open the likely ones ourselves, so there is something to check the answer against."""
+    from .ais import read_page
+    names = site_names(company)
+    opened = {b["content"].get("url") for b in blocks if b["type"] == "web_fetch_tool_result" and isinstance(b.get("content"), dict)}
+    listed = [r["url"] for b in blocks if b["type"] == "web_search_tool_result" and isinstance(b.get("content"), list) for r in b["content"] if r.get("url")]
+    likely = sorted(listed, key=lambda u: not re.search(r"cancel|contact|support|help|billing|terms", u, re.I))
+    urls = [u for u in dict.fromkeys([found["cancel_page"], *likely]) if site_name(u) in names and not is_forum(u) and u not in opened][:most]
+    if not urls:
+        return []
+    with ThreadPoolExecutor(most) as pool:
+        pages = [p for p in pool.map(lambda u: read_page(u, names), urls) if p]
+    return [{"type": "web_fetch_tool_result", "content": {"type": "web_fetch_result", "url": url, "content": {"source": {"type": "text", "data": text}}}} for url, text in pages]
 
 
 def is_forum(url):

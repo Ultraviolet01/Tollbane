@@ -81,14 +81,18 @@ def fee(words):
     return ""
 
 
+def _own(m, company):
+    """Did the company itself send this email?"""
+    words = re.findall(r"[a-z0-9]+", company.lower())
+    names = {"".join(words), brand("".join(words))} | ({words[0]} if words and len(words[0]) > 3 else set())
+    return bool(m.get("domain")) and base(m["domain"]).split(".")[0].replace("-", "") in names
+
+
 def place(m, company):
     """Where the email says to cancel: ("link", address), ("mail", ""), or nothing. Only from the company itself or a payment service."""
     if not m.get("domain"):
         return None
-    words = re.findall(r"[a-z0-9]+", company.lower())
-    names = {"".join(words), brand("".join(words))} | ({words[0]} if words and len(words[0]) > 3 else set())
-    home = base(m["domain"])
-    own = home.split(".")[0].replace("-", "") in names
+    own, home = _own(m, company), base(m["domain"])
     if not own and home not in PLATFORMS:
         return None
     for pattern in (CANCEL, MANAGE):
@@ -126,12 +130,14 @@ def learn(store, m, company, key, day, paid):
     words, key = f"{m['subject']}\n{m['text']}", brand(key)
     who = biller(m, words)
     if who != "direct" or paid:
-        _note(store, key, "biller", who, day)
+        note(store, key, "biller", who, day)
     if fee(words):
-        _note(store, key, "fee", fee(words), day)
+        note(store, key, "fee", fee(words), day)
+    if _own(m, company):
+        note(store, key, "site", base(m["domain"]), day)
     where = place(m, company)
     if where:
-        _note(store, key, "place", where[1] or f"mail:{m['id']}:{m.get('box', '')}", day)
+        note(store, key, "place", where[1] or f"mail:{m['id']}:{m.get('box', '')}", day)
 
 
 def _wins(new, seen, old, was):
@@ -142,7 +148,7 @@ def _wins(new, seen, old, was):
     return days >= 0
 
 
-def _note(store, key, kind, value, day):
+def note(store, key, kind, value, day):
     old, seen = store.one("SELECT * FROM clues WHERE company_key=? AND kind=?", key, kind), day.isoformat()
     if not old or _wins(value, seen, old["value"], old["seen"]):
         store.run("INSERT INTO clues VALUES(?,?,?,?) ON CONFLICT(company_key,kind) DO UPDATE SET value=excluded.value, seen=excluded.seen", key, kind, value, seen)
@@ -173,7 +179,7 @@ def only(store, sub):
 
 def not_store(store, sub):
     """The person says it isn't paid through a store."""
-    _note(store, brand(sub["company_key"]), "biller", "direct", store.clock().date() + timedelta(days=CLOSE + 1))
+    note(store, brand(sub["company_key"]), "biller", "direct", store.clock().date() + timedelta(days=CLOSE + 1))
 
 
 def warning(store, sub):
