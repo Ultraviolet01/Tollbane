@@ -63,6 +63,7 @@ PAGES = {
     "/billing": "<h2>Gold plan</h2><button onclick=\"location='/buy'\">Upgrade plan</button><button onclick=\"location='/sure'\">Cancel plan</button><button>Pause plan</button>",
     "/sure": "<h2>Before you go</h2><button onclick=\"location='/buy'\">Accept 50% off</button><button onclick=\"if (confirm('Really cancel?')) location='/done'\">Confirm cancellation</button><button>Keep my plan</button>",
     "/done": "<h1>Your membership has been cancelled.</h1><p>Reference: FG48213</p>",
+    "/hello": "<h1>Welcome</h1><button>Continue with GitHub</button><button>Log in using email</button><a href='/billing'>Billing</a>",
     "/two": "<button>Cancel plan</button><button>Cancel plan</button>",
     "/fee": "<button onclick=\"document.body.innerHTML='You can cancel after you pay a $50 cancellation fee.'\">Cancel plan</button>"}
 
@@ -145,6 +146,12 @@ def test_from_sign_in_to_cancelled_with_a_yes_for_each_press(visits, site):
 
 def test_two_cancel_buttons_are_left_to_the_person(visits, site):
     assert "more than one" in opened(visits, site, "/two").ask("find")["note"]
+
+
+def test_a_page_with_only_sign_in_buttons_is_a_sign_in_page(visits, site):
+    """Railway's looks like this."""
+    v = opened(visits, site, "/hello")
+    assert "sign in" in v.ask("find")["note"] and v.ask("read")["page"].endswith("/hello")
 
 
 def test_a_closed_browser_says_so_and_there_is_room_for_few(visits, site, monkeypatch):

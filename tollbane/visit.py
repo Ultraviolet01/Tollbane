@@ -49,6 +49,7 @@ LOOK = """() => { const out = []; let n = 0;
   }
   return out; }"""
 SIGN_IN = "() => [...document.querySelectorAll('input[type=password],input[type=email],input[autocomplete=username],input[autocomplete=one-time-code]')].some((e) => e.getClientRects().length)"
+ENTER = r"^(?:sign|log) ?in\b|^(?:continue|sign in|log in) with \w+"
 FOCUS = "() => { let e = document.activeElement; while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement; return e && (e.isContentEditable || ['INPUT', 'TEXTAREA'].includes(e.tagName)) ? (e.type || 'text') : ''; }"
 
 
@@ -323,8 +324,8 @@ class Visit(threading.Thread):
                 return {"button": labels[0], "page": place(self.page.url)}
             if labels:
                 return {"note": "There’s more than one cancel button here. Please press the right one yourself, so the wrong plan is never cancelled."}
-            if any(self._eval(f, SIGN_IN) for f in self.page.frames):
-                return {"note": "Please sign in on their page first. Tap a box in the picture, then type below it."}
+            if any(self._eval(f, SIGN_IN) for f in self.page.frames) or any(re.search(ENTER, label, re.I) for _, _, label in all_):
+                return {"note": "Please sign in on their page first. Tap it in the picture, and type in the box below. An email code or password is safest: Google may refuse to sign in here."}
             here = place(self.page.url)
             links = sorted((may_follow(label), i) for i, (_, _, label) in enumerate(all_) if may_follow(label) is not None and (here, label) not in been)
             if not links:

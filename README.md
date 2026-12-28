@@ -176,7 +176,7 @@ All on 27 and 28 December 2026.
 
 ## Tests
 
-There are 373 automated tests. They need no accounts and contact nobody.
+There are 374 automated tests. They need no accounts and contact nobody.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
