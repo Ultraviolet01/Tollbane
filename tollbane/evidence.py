@@ -10,7 +10,7 @@ from . import checker
 from .leaks import GRACE, money, price
 
 NAMES = {"call-transcript": "The phone call", "second-transcript": "The same call, written down separately to check it", "recording": "Recording of the call", "email-reply": "Their email", "forwarded-reply": "Their email, forwarded",
-         "sent-copy": "The email that was sent", "pasted-text": "Their words, pasted", "own-call": "What you were told on the phone", "screenshot": "Screenshot", "website": "Their own website"}
+         "sent-copy": "The email that was sent", "pasted-text": "Their words, pasted", "own-call": "What you were told on the phone", "screenshot": "Screenshot"}
 
 STYLE = ("body{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#1d1d1f}"
          "h1{font-size:28px}table{border-collapse:collapse;width:100%}td{border-top:1px solid #ddd;padding:8px;"
@@ -56,7 +56,6 @@ def build(store, cfg, sub_id, letter=None):
                    + (talk(p) if p["kind"] == "call-transcript" else f"<pre>{escape(p['text'] or 'See the attached file.')}</pre>") for p in proof)
     asked = "".join(f"<h3>{escape(a['payload']['subject'])}, {escape((a['used_at'] or a['approved_at'])[:16].replace('T', ' '))}</h3><p>To {escape(a['payload']['to'])}</p><pre>{escape(a['payload']['body'])}</pre>"
                     for a in approvals if a["used_at"] and a["payload"].get("body"))
-    asked += "".join(f"<p>Pressed “{escape(a['payload']['button'])}” on {escape(a['payload']['page'])}, {escape(a['used_at'][:16].replace('T', ' '))}</p>" for a in approvals if a["used_at"] and a["payload"]["route"] == "web")
     files["receipt.html"] = (
         f"<!doctype html><html lang='en'><meta charset='utf-8'><title>Tollbane receipt</title><style>{STYLE}</style>"
         f"<h1>{escape(sub['company'])}: {escape(outcome(store, sub))}</h1>"

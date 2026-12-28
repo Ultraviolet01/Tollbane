@@ -460,8 +460,6 @@ class Bot:
             sender = f"<b>From:</b> {e(payload['from'])}\n" if route == "gmail" else ""
             cc = f"\n<b>Cc:</b> {e(payload['cc'])}" if payload.get("cc") else ""
             card = f"{sender}<b>To:</b> {e(to)}{cc}\n<b>Subject:</b> {e(payload['subject'])}\n\n<pre>{e(payload['body'])}</pre>{other_address(payload)}"
-        elif route == "web":
-            card = f"<b>On:</b> {e(payload['page'])}\n<b>Press:</b> “{e(payload['button'])}”"
         else:
             card = (f"<b>Call:</b> {e(to)}\nI'll say I'm an AI and that the call is recorded, give your name and account email, and ask to cancel. "
                     + ("" if self.cfg.practice or phone.is_open(to, self.store.clock()) else "It's outside office hours there, so nobody may answer. ") +
@@ -469,7 +467,7 @@ class Bot:
         rows = [[b("✅ Approve", f"ok:{a['id']}:{a['nonce']}"), b("✖️ No", f"no:{a['id']}:{a['nonce']}")]]
         if route == "email":
             rows.append([b("I'll send it from my own email", f"self:{sub['id']}")])
-        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) {'on their website' if route == 'web' else 'by email' if route == 'gmail' else f'by {route}'}.\n\n{card}\n\n"
+        self.say(f"🔒 <b>Your yes is needed</b>\n{self.tag}{ {'followup': 'Follow up with', 'answer': 'Answer'}.get(action, 'Cancel')} <b>{e(sub['company'])}</b> ({price}) by {'email' if route == 'gmail' else route}.\n\n{card}\n\n"
                  + (f"⚠️ {e(billing.warning(self.store, sub))}\n\n" if billing.warning(self.store, sub) else "") + "One yes covers only this. I can't accept fees, pauses or offers.", rows)
 
     def _decide(self, kind, approval_id, nonce, mid):
@@ -483,8 +481,6 @@ class Bot:
             return self._edit(mid, "✅ Approved. Preparing the dispute pack…")
         if job["route"] == "own":
             return self._edit(mid, "✅ Good. I'll keep track of it.")
-        if job["route"] == "web":
-            return self._edit(mid, "✅ Approved. Pressing it now. Look at their page in Tollbane.")
         what = "Sending the email" if job["route"] in ("email", "gmail") else "Calling"
         self._edit(mid, f"✅ Approved. {what} in {self.cfg.stop_window} seconds.", [[b("🛑 Stop", f"stop:{job_id}")]])
 

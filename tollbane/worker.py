@@ -99,8 +99,6 @@ class Worker:
             self.store.log(f"{job['route']} starting", "ok", payload.get("to", ""), job["sub_id"], job["id"])
         if job["route"] == "pack":
             return self._dispute(job)
-        if job["route"] == "web":
-            return self._press(job, payload)
         if job["route"] == "own":                        # the owner has sent it themselves
             self._set(job, "waiting")
             asks.close(self.store, job["sub_id"])
@@ -136,36 +134,6 @@ class Worker:
         sub = self.store.sub(job["sub_id"])
         self._sub(sub["id"], status="waiting", route=job["route"], requested_at=sub["requested_at"] or self.store.now())
         self.ui.started(self.store.job(job["id"]))
-
-    def _press(self, job, payload):
-        """One approved press on the company's own page. What the page says next decides, never the press itself."""
-        try:
-            if not self.services.web:
-                raise ServiceError("The browser is switched off")
-            got = self.services.web.press(job["sub_id"], payload)
-        except ServiceError as e:
-            if e.sent_maybe:
-                return self._unknown(job, str(e))
-            self._set(job, "failed", note=str(e))
-            self.store.log("web failed", "error", str(e), job["sub_id"], job["id"])
-            return None                                   # the page they have open says why
-        self.store.log("pressed on their site", "ok", f"“{payload['button']}” on {payload['page']}", job["sub_id"], job["id"])
-        verdict = checker.judge_text(got["said"]) if got["said"] else checker.Verdict(checker.NOT_PROVEN, "Their page didn’t say anything new.")
-        self._set(job, "done", note=verdict.reason)
-        done = self.save_page(job["sub_id"], job["id"], got, verdict, "company")
-        self.services.web.tell(job["sub_id"], "Pressed. Their page wants something more. Look at it, then let Tollbane look for the next button." if "never clearly" in verdict.reason else f"Pressed. {verdict.reason}", close=done)
-
-    def save_page(self, sub_id, job_id, got, verdict, by):
-        """Keeps their page as proof. It only counts as cancelled if the page says so in clear words."""
-        done = verdict.status == checker.CANCELLED
-        name = f"proof/{sub_id}-page-{self.store.now().replace(':', '')}-{hashlib.sha256(got['shot']).hexdigest()[:8]}.jpg"
-        (self.cfg.data_dir / "proof").mkdir(parents=True, exist_ok=True)
-        (self.cfg.data_dir / name).write_bytes(got["shot"])
-        self.save_proof(sub_id, job_id, "web", "website", got["page"], got["said"], verdict if done else checker.Verdict("supporting", verdict.reason), file=name)
-        if done:
-            self._sub(sub_id, route="web")
-            self.settle(sub_id, verdict, by, job_id)
-        return done
 
     def _unknown(self, job, why):
         self._set(job, "unknown", note=why)

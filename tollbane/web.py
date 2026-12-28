@@ -14,7 +14,6 @@ from . import asks, billing, checker, evidence, leaks, lock, logos, ownphone, pa
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
-from .db import iso
 from .services import ServiceError
 
 STATIC = Path(__file__).parent / "static"
@@ -23,7 +22,7 @@ TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8
 VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
 SESSION, SIGNIN, GOOGLE = "__Host-tollbane", "__Host-signin", "__Host-google"
 MAX_FILE, MAX_FORM, MAX_VOICE = 15_000_000, 200_000, 2_000_000
-RAW = ("statement", "listen", "site_touch")                            # these send a file, not a form
+RAW = ("statement", "listen")                            # these send a file, not a form
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'; "
                                "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -190,7 +189,7 @@ class Room:
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/unsure", "unsure"), ("POST", r"/sub/(\d{1,9})/dispute", "dispute"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
-        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/sub/(\d{1,9})/web", "site"), ("POST", r"/sub/(\d{1,9})/web", "site_do"), ("GET", r"/sub/(\d{1,9})/web/state", "site_state"), ("GET", r"/sub/(\d{1,9})/web/shot", "site_shot"), ("POST", r"/sub/(\d{1,9})/web/do", "site_touch"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
+        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/alerts", "alerts"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
@@ -609,96 +608,8 @@ class Room:
             return go(f"/account?next=/sub/{sub['id']}/reach")
         extra = {"note": note, "about": self.bot.about(sub), "senders": self.bot.senders(sub), "many": len(self.bot.gmails) > 1, "paypal": billing.STORES["paypal"] if store == "paypal" else None,
                  "place": billing.where(self.store, sub, self.bot.services.gmail.address if self.bot.services.gmail else "")}
-        extra["site"] = urlsplit(self._site_of(sub)).hostname or ""
         body = pages.reach(sub, self.bot.company(sub), self.token, self.cfg.practice, bool(self.bot.services.ai), self.bot.routes(), self.house.google.ready and not self.bot.services.gmail.address, **extra)
         return self.inside("Overview", "Cancel " + sub["company"], body, 800, notice, code)
-
-    # on their website, together -----------------------------------------------
-
-    def _site_of(self, sub):
-        """Where to start on the company's own site, or nothing if we aren't sure which site is theirs."""
-        if not self.bot.services.web or billing.only(self.store, sub):
-            return ""
-        known, seen = self.bot.company(sub), billing.where(self.store, sub, "")
-        whose = logos.whose(self.store, logos.key_of(sub["company"]))
-        tries = [known and known["cancel_url"], seen and seen[1] and seen[0], known and known["added_by"] == "web" and known["url"], whose and whose[0] == "site" and f"https://{whose[1]}/"]
-        return next((u for u in tries if u and u.startswith("https://")), "")
-
-    def site(self, sub):
-        if sub["status"] == "cancelled" or not self.bot.services.web:
-            return go(f"/sub/{sub['id']}")
-        v, start = self.bot.services.web.get(sub["id"]), self._site_of(sub)
-        if not v and not start:
-            return go(f"/sub/{sub['id']}/reach")
-        return self.inside("Overview", "On their website", pages.site(sub, v, urlsplit(start).hostname or "", self.token, billing.warning(self.store, sub)), 760)
-
-    def site_do(self, sub):
-        web, do, here = self.bot.services.web, self.form.get("do"), f"/sub/{sub['id']}/web"
-        if not web or sub["status"] == "cancelled":
-            return go(f"/sub/{sub['id']}")
-        if do == "open":
-            start = self._site_of(sub)
-            if start:
-                web.open(sub["id"], sub["company"], start)
-                self.store.log("opened their site", "ok", urlsplit(start).hostname, sub["id"])
-            return go(here)
-        v = web.get(sub["id"])
-        if not v:
-            return go(here)
-        v.seen = time.time()
-        if do == "close":
-            v.close()
-            return go(f"/sub/{sub['id']}/reach")
-        try:
-            if do == "find":
-                got = v.ask("find", wait=60)
-                if not got.get("button"):
-                    v.note = got["note"]
-                    return go(here)
-                a = lock.propose(self.store, self.cfg, sub["id"], "cancel", {"route": "web", "to": got["page"].split("/")[0], "company": sub["company"], "page": got["page"], "button": got["button"]})
-                self.store.run("UPDATE approvals SET expires_at=? WHERE id=?", iso(self.store.clock() + timedelta(minutes=10)), a["id"])      # their page won't stay the same for long
-                return go(f"/approve/{a['id']}")
-            if do == "done":                              # they pressed it themselves
-                got = v.ask("read")
-                verdict = checker.judge_text(got["said"]) if got["said"] else checker.Verdict(checker.NOT_PROVEN, "This isn’t their own page.")
-                if verdict.status != checker.CANCELLED:
-                    v.note = f"{verdict.reason} Tollbane needs a page that says it clearly."
-                    return go(here)
-                self.worker.save_page(sub["id"], None, got, verdict, "user")
-                v.close()
-                return go(f"/sub/{sub['id']}")
-        except ServiceError as err:
-            v.note = f"{err}."
-        return go(here)
-
-    def site_state(self, sub):
-        v = self.bot.services.web and self.bot.services.web.get(sub["id"])
-        if not v:
-            return data({"over": True})
-        v.seen = time.time()
-        return data({"mark": v.mark, "host": v.host, "note": v.note, "typing": v.typing})
-
-    def site_shot(self, sub):
-        v = self.bot.services.web and self.bot.services.web.get(sub["id"])
-        return Reply(v.shot, 200, "image/jpeg", Cache_Control="no-store") if v and v.shot else Reply(b"", 404, "text/plain")
-
-    def site_touch(self, sub):
-        """A tap, some typing or a scroll, passed on to their page. Never saved, never logged."""
-        v = self.bot.services.web and self.bot.services.web.get(sub["id"])
-        try:
-            ask = json.loads(self.body)
-            step = {"tap": lambda: ("tap", float(ask["x"]), float(ask["y"])), "type": lambda: ("type", str(ask["text"])[:500]), "scroll": lambda: ("scroll", 1 if ask["way"] == 1 else -1), "back": lambda: ("back",),
-                    "key": lambda: ("key", {"enter": "Enter", "delete": "Backspace", "next": "Tab"}[ask["key"]])}[ask["do"]]()
-        except (ValueError, KeyError, TypeError):
-            return data({"error": "That didn’t work."}, 400)
-        if not v:
-            return data({"over": True})
-        try:
-            v.seen = time.time()
-            v.ask(*step)
-        except ServiceError as err:
-            return data({"error": f"{err}."})
-        return self.site_state(sub)
 
     def _draft(self, sub, action, route, to, account=""):
         if not self.store.get("profile"):
@@ -815,13 +726,10 @@ class Room:
             return missing()
         if self.form.get("answer") != "yes":
             lock.decline(self.store, approval_id, nonce)
-            return go(f"/sub/{a['sub_id']}/web" if json.loads(a["payload"])["route"] == "web" else "/home")
+            return go("/home")
         lock.approve(self.store, self.cfg, approval_id, nonce, self.person["id"])
-        route = json.loads(a["payload"])["route"]
-        if route in ("own", "web"):
-            self.worker.tick()                            # nothing to wait for: start listening, or press it while the page is still the same
-        if route == "web":
-            return go(f"/sub/{a['sub_id']}/web")
+        if json.loads(a["payload"])["route"] == "own":
+            self.worker.tick()                            # nothing to send, so start listening straight away
         return go(f"/sub/{a['sub_id']}")
 
     def stop(self, job_id):

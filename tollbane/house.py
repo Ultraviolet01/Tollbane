@@ -20,7 +20,6 @@ from .leaks import brand
 from .logos import Logos
 from .memory import Memory
 from .services import Mailroom, ServiceError
-from .visit import Mine, Visits
 
 
 class Allowance:
@@ -71,7 +70,7 @@ class House:
         self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
         if self.mail:
             self.owner.bot.services.mail = self.mail      # everyone shares one inbox, and one look at it
-        self.logos, self.visits = Logos(self.base / "logos"), Visits()
+        self.logos = Logos(self.base / "logos")
         self.apps, self.lock, self.running, self._username = {cfg.owner_id: self.owner}, threading.RLock(), False, ""
         self.box = self.owner.bot.services.box
         self.memory, self.backup = Memory(self.accounts, self.box), Backup(self, self.box) if self.box else None
@@ -311,14 +310,12 @@ class House:
 
     def up(self):
         """Is there a reason not to fall asleep?"""
-        return self.busy() or self.visits.busy or any(app.worker.expecting() for app in list(self.apps.values()))
+        return self.busy() or any(app.worker.expecting() for app in list(self.apps.values()))
 
     # Box ----------------------------------------------------------------------
 
     def _share(self, app, person_id):
         """Lets this person's requests add to what everybody knows about companies, without saying whose they were."""
-        if not app.cfg.practice and (self.cfg.browser == "everyone" or self.cfg.browser == "owner" and person_id == self.cfg.owner_id):
-            app.bot.services.web = Mine(self.visits, person_id)
         app.bot.about = lambda sub: self.memory.about(brand(sub["company_key"].partition("#")[0]))
 
         def lesson(job, sub, end, days, trick):

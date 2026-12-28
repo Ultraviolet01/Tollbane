@@ -8,10 +8,9 @@ from .db import iso
 
 # Anything not named here cannot be approved, so there is no way to say yes to
 # a fee, an upgrade, a pause or a discount.
-# "web" is one press of one button on the company's own page, in a browser the owner is watching.
 # "answer" carries the owner's own words, which they typed and then approved.
 # "own" is an email the owner sends themselves. "gmail" is one Tollbane sends from the owner's Gmail.
-ACTIONS = {"cancel": {"own", "gmail", "email", "phone", "web"}, "followup": {"own", "gmail", "email"}, "answer": {"own", "gmail", "email"}, "dispute": {"pack"}}
+ACTIONS = {"cancel": {"own", "gmail", "email", "phone"}, "followup": {"own", "gmail", "email"}, "answer": {"own", "gmail", "email"}, "dispute": {"pack"}}
 SENDS = ("email", "phone", "gmail")                       # something leaves, so there is time to press Stop
 
 
@@ -30,7 +29,7 @@ def _digest(sub_id, action, canon):
 def propose(store, cfg, sub_id, action, payload):
     if payload.get("route") not in ACTIONS.get(action, ()):
         raise Locked("That is not something Tollbane is allowed to do.")
-    if payload["route"] in ("gmail", "own", "web") and cfg.practice:
+    if payload["route"] in ("gmail", "own") and cfg.practice:
         raise Locked("Practice mode never writes to a real company.")
     if payload["route"] in ("email", "phone") and not cfg.practice and not cfg.may_send:
         raise Locked("Please send this one from your own email.")
