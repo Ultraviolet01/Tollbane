@@ -664,7 +664,7 @@ def settings(person, last, box, profile, token, gmails, most, google, telegram, 
             + row("history", "History", "", "Everything Tollbane did, in order", link("Open", "/history", "white")))
     setup = f'<p class="s">You own this Tollbane. <a href="/setup">Gmail set-up</a></p>' if owner and google else ""
     return f'''{two("Your", "<em>settings.</em>")}<section class="col g12"><h2 class="sm">Connected</h2><ul class="col g12">{mail}{chat}</ul></section><section class="col g12"><h2 class="sm">Everything else</h2><ul class="col g12">{more}</ul></section>
-<div>{press("Sign out", "/logout", token, "white")}</div>{setup}<section class="band col g16 start" style="padding:clamp(24px,3.4vw,38px)">{two("Leaving?", "<em>One button.</em>", "sm", "h2")}
+<div class="wrapf g12">{press("Sign out", "/logout", token, "white")}{press("Sign out everywhere", "/logout", token, "text", all="yes")}</div>{setup}<section class="band col g16 start" style="padding:clamp(24px,3.4vw,38px)">{two("Leaving?", "<em>One button.</em>", "sm", "h2")}
 <p class="p p17">No call, no survey, no offers. Your account, history and evidence are erased straight away, so download anything you want to keep first.</p>
 <div class="wrapf g12">{link("Erase everything", "/erase", "danger", "trash")}{link("Download my data", "/export", "white", "download")}</div></section>'''
 
@@ -705,7 +705,7 @@ def message(first, second, text, button="Go home", href="/"):
 def privacy(practice, gmail):
     google = f"""<h2>Your Gmail</h2><ul><li>{READS}</li>
 <li>It looks when you connect, when you ask, and once a week. You can turn the weekly look off in Settings. It searches for words like “receipt”, “subscription” and “trial”. It keeps the company, price and date of your subscriptions, trials and plans, not the emails. It also notes who takes the payment, whether an email mentions a fee, and where the company says to cancel. A link with a private code in it isn’t saved.</li><li>If a company answers a request you approved, that reply is saved as your proof.</li>
-<li>To read receipts, their text goes to an AI service: Google Gemini, OkeyMeta or Groq. It’s only ever sent on plans where it isn’t used to train AI.</li><li>Tollbane keeps your Gmail address and Google’s permission key. You can connect more than one Gmail. Removing one, or erasing your account, deletes them and tells Google to cancel the permission.</li>
+<li>To read receipts, their text goes to an AI service: Google Gemini, OkeyMeta or Groq. Before it leaves, Tollbane hides card and account numbers, codes, links and the name part of email addresses. It’s only sent on plans where it isn’t used to train AI. Your History shows which of them read your mail.</li><li>Tollbane keeps your Gmail address and Google’s permission key. You can connect more than one Gmail. Removing one, or erasing your account, deletes them and tells Google to cancel the permission.</li>
 <li>Tollbane’s use and transfer of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. It is never sold or used for ads.</li></ul>""" if gmail else ""
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}

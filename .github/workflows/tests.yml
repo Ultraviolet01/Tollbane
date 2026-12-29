@@ -1,0 +1,22 @@
+# Runs every test on each change, then plays the whole demo. No keys, and nobody is contacted.
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt pytest reportlab
+      - run: python -m pytest -q
+      - run: python -m tollbane demo < /dev/null

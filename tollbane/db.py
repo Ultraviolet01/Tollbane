@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS charges(
@@ -75,6 +76,12 @@ CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity
 """
 
 
+def private(path):
+    """Only this program's own user may open the file. SQLite gives its helper files the same rights."""
+    for p in Path(path).parent.glob(Path(path).name + "*"):
+        p.chmod(0o600)
+
+
 def iso(moment):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -89,6 +96,7 @@ class Store:
 
     def _open(self):
         self.conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        private(self.path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")

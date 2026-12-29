@@ -9,7 +9,7 @@ TITLES = {
     "phone starting": "Started a call", "call started": "Called them", "call ended": "The call ended", "you called them": "You called them yourself", "they need something": "They need something from you",
     "second transcript made": "Wrote the call down a second time", "recording not saved": "Couldn’t save the recording", "evidence copied to Box": "Saved a copy in Box", "reply received": "Got a reply",
     "proof saved": "Saved their words", "checker decided": "Checked the answer", "evidence pack made": "Made an evidence file", "contact search": "Looked for how to cancel", "contact saved": "Saved your contact",
-    "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop", "signed in on the website": "You signed in on the website", "tollbane started": "Tollbane started",
+    "account details saved": "Saved your name and email", "stop pressed": "You pressed Stop", "signed in on the website": "You signed in on the website", "signed out everywhere": "Signed out everywhere", "tollbane started": "Tollbane started",
     "owner cancels by hand": "You chose to cancel it yourself", "reminder sent": "Sent a reminder", "Gmail scanned": "Scanned your Gmail", "trial guard set": "Set a trial warning",
     "gmail failed": "The email wasn’t sent", "email failed": "The email wasn’t sent", "phone failed": "The call didn’t start", "gmail may have gone out": "The email may have gone out", "email may have gone out": "The email may have gone out",
     "phone may have gone out": "The call may have started", "service problem": "Something didn’t answer", "reminder not sent": "A reminder email didn’t send"}

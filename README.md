@@ -1,5 +1,7 @@
 # Tollbane
 
+[![Tests](https://github.com/Ultraviolet01/Tollbane/actions/workflows/tests.yml/badge.svg)](https://github.com/Ultraviolet01/Tollbane/actions/workflows/tests.yml)
+
 **Other agents tell you it's cancelled. Tollbane proves it.**
 
 An agent on Telegram, with a website, that finds subscriptions wasting your money, asks for your yes, cancels them, and keeps the evidence. It runs on your own Fly.io Sprite.
@@ -127,7 +129,7 @@ To run on your own computer instead: set the same values and use `python -m toll
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
 - It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
 - It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
-- To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
+- To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available, with card and account numbers, codes, links and the name part of email addresses hidden. Your name, if the email says it, is not hidden. Tollbane can't delete what a service received: how long it is kept is up to that service. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
 - To look up how to cancel, the company's name is sent to Anthropic, which searches the web, or to one of the others if it is not available.
@@ -199,9 +201,30 @@ All on 27 and 28 December 2026.
 - No real company has been phoned. That needs a paid phone number, so people get the call helper for their own phone.
 - No real company has been asked to cancel by email. The live test used a made-up one.
 
+## The safety promises, and what tries to break them
+
+`tests/test_safety.py` attacks the whole website and every email that leaves for an AI. Each promise below was also checked the other way round: the code that keeps it was broken on purpose, and a test failed.
+
+| Promise | How it is attacked |
+| --- | --- |
+| Every page needs you to be signed in | Every address the website knows is opened without a session, and with a made-up one |
+| Nobody can see or change another person's things | A second person opens every page and presses every button with the first person's numbers. The first person's database is identical afterwards |
+| Another website can't press your buttons | Every form is sent without a token, with a wrong one, and with somebody else's |
+| Only you can say yes, once | The right request and code with another person's ID, including the server owner's |
+| AI can't approve or send | The AI files are read to prove they have no way to reach the lock, the worker or a mailbox. An AI that lies about everything sends nothing and proves nothing |
+| Card numbers, codes, email names and links are hidden from every AI | Two AI services that write down all they get. The first one fails, so the second gets it too, and your history names both |
+| The server's log never quotes an email | A crash with a card number in its message |
+| Long silences are caught up | Nine days asleep: one wake finds the reply, renews the Gmail pass, runs the weekly scan and sends one message, not nine |
+| Signing out ends it | A cookie copied before signing out, and "Sign out everywhere" for a lost phone |
+| Erasing leaves nothing | The person's files are searched for their data, and Google was told to cancel the permission |
+
+On the live server, the night of 28 to 29 December 2026 passed with nobody using it. It was woken by its timer, finished the daily backup at 00:15 UTC (Box had answered the first try with an error), and sent a reminder at 05:30.
+
+**What this doesn't prove:** the tests use a pretend Google and pretend companies. Google's permission keys are in a file only the server's own user can open, but are not encrypted there. Nobody outside the project has audited the code.
+
 ## Tests
 
-There are 363 automated tests. They need no accounts and contact nobody.
+There are 381 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
@@ -211,7 +234,7 @@ There are 363 automated tests. They need no accounts and contact nobody.
 | "You're all set!" is never proof | `test_checker.py` |
 | Contacts come only from the company's own pages | `test_contact.py` |
 | What a company asks for reaches you, and you answer it | `test_asks.py`, `test_number.py` |
-| People never see each other's data | `test_web.py`, `test_asks.py` |
+| People never see each other's data | `test_safety.py`, `test_web.py`, `test_asks.py` |
 | Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |
 | Backups are locked and bring everything back | `test_box.py` |
 | Reminders go only to you, and stop | `test_alerts.py` |

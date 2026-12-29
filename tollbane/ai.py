@@ -1,6 +1,7 @@
 """Claude reads messy statements, looks up contacts and gives a second look at a yes. It never approves or cancels anything."""
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
@@ -50,6 +51,9 @@ WEB = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3},
 
 class AIError(Exception):
     pass
+
+
+asked = threading.local()                                 # .names: every AI that was sent something private by this thread
 
 
 FIND = ("Find how customers of a subscription company cancel, or reach customer support. Search, then open the page on the "

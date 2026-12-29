@@ -15,7 +15,9 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from . import ais
 from .bot import Bot
@@ -26,6 +28,12 @@ from .worker import Worker
 
 COMMANDS = {"scan": "Scan my Gmail", "approvals": "Waiting for my yes", "subs": "Your subscriptions", "status": "Scoreboard", "history": "Everything I've done", "trial": "Warn me before a trial bills",
             "account": "Name and email on your accounts", "proof": "Get the evidence", "delete": "Erase everything", "help": "How this works"}
+
+
+def where(err):
+    """The kind of mistake and the lines it came from. Not its message, which can quote somebody's email."""
+    steps = [f"{Path(s.filename).name}:{s.lineno}" for s in traceback.extract_tb(err.__traceback__)]
+    return f"{type(err).__name__} at {' > '.join(steps[-4:])}"
 
 
 class Tollbane:
@@ -65,7 +73,7 @@ class Tollbane:
             step()
         except Exception as err:                         # one bad message must not kill the agent
             self.store.log(f"{what} crashed", "error", type(err).__name__)
-            print(f"{what} crashed: {type(err).__name__}: {err}", file=sys.stderr)
+            print(f"{what} crashed: {where(err)}", file=sys.stderr)
             self.bot.say("⚠️ Something went wrong on my side. I saved the details, and I won't repeat anything on my own.")
 
     def busy(self):
@@ -89,7 +97,7 @@ class Tollbane:
                 if self.up() or getattr(self.home, "caring", False):
                     keep_awake(self.home)
             except Exception as err:                     # this loop does all the background work, so it must never end
-                print(f"ticker: {type(err).__name__}: {err}", file=sys.stderr)
+                print(f"ticker: {where(err)}", file=sys.stderr)
             time.sleep(3)
 
     def start(self):
@@ -184,7 +192,7 @@ def server(app, port=8080):
             try:
                 r = web.respond(app, method, self.path, self.headers, body)
             except Exception as err:                     # one bad page must not take the rest down
-                print(f"website crashed: {type(err).__name__}: {err}", file=sys.stderr)
+                print(f"website crashed: {where(err)}", file=sys.stderr)
                 r = web.page("Something went wrong", web.pages.message("Something", "went wrong.", "Nothing was sent or repeated. Please try again."), 500)
             if app.up():                                 # before we answer, or the Sprite may sleep first
                 keep_awake(app)

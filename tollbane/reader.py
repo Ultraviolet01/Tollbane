@@ -39,9 +39,20 @@ class Statement:
     notes: list = field(default_factory=list)
 
 
+DAY = r"(?<!\d)(?:20\d\d-\d\d?-\d\d?|\d\d?-\d\d?-20\d\d)(?!-?\d)"
+CODE = r"\b((?:code|otp|pin|passcode|password)\b[^\n\d]{0,24})(?=[\w-]*\d)[\w-]{4,12}\b"
+
+
 def mask(text):
-    """Hide long digit runs (card and account numbers), keeping the last four."""
-    return re.sub(r"\d(?:[ -]?\d){7,}", lambda m: "****" + re.sub(r"\D", "", m[0])[-4:], text)
+    """Hide long digit runs (card and account numbers), keeping the last four. A date is not one."""
+    return re.sub(rf"({DAY})|\d(?:[ -]?\d){{7,}}", lambda m: m[1] or "****" + re.sub(r"\D", "", m[0])[-4:], text)
+
+
+def hide(text):
+    """What an AI service gets to see of an email: no card or account numbers, codes, addresses of people, or links that could open something."""
+    text = re.sub(r"(?i)\bhttps?://(?:[^\s/@]*@)?([\w.-]+)[^\s<>\"')\]]*", r"\1", text)
+    text = re.sub(r"[\w.+%-]+@([\w-]+(?:\.[\w-]+)+)", r"[hidden]@\1", text)
+    return re.sub(CODE, r"\1****", mask(text), flags=re.I)
 
 
 def parse_amount(text):

@@ -7,6 +7,7 @@ import re
 
 from . import checker
 from .ai import AIError
+from .reader import hide
 
 NOUNS = (r"(?:account (?:number|id|name|details)|member(?:ship)? (?:number|id|card)|customer (?:number|id)|order (?:number|id)|invoice(?: number)?|user ?name|date of birth|birth ?date|"
          r"(?:postal|billing|home|street|mailing) address|email address(?: on| linked| associated)?|post ?code|zip ?code|phone number|last (?:four|4)(?: digits)?|first and last name|full name|"
@@ -63,7 +64,7 @@ def find(text, ai=None, last=False):
             more = ai.wants("\n".join(said)[:12_000])
         except AIError:
             more = []
-        whole = _flat(" ".join(said))
+        whole = _flat(" ".join(said)) + "\n" + _flat(hide(" ".join(said)))      # as they wrote it, and as the AI saw it
         for m in more:
             words = m["quote"].strip()
             if m["kind"] != "question" and len(words) >= 8 and _flat(words) in _flat(out.get("question", "")):

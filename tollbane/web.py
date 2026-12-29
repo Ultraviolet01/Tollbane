@@ -841,5 +841,8 @@ class Room:
         return go("/gone").cookie(SESSION, "", 0)
 
     def logout(self):
+        if self.form.get("all"):
+            self.house.accounts.sign_out_all(self.person["id"])
+            self.store.log("signed out everywhere")
         self.house.accounts.sign_out(self.session)
         return go("/").cookie(SESSION, "", 0)

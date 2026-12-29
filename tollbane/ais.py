@@ -13,7 +13,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlparse
 
-from .ai import CONTACT, FIND, AIError, Asker, Claude, checked_contact, site_name, site_names
+from .ai import CONTACT, FIND, AIError, Asker, Claude, asked, checked_contact, site_name, site_names
+from .reader import hide, mask
 from .services import ServiceError, call, plain
 
 
@@ -178,7 +179,8 @@ def _trouble(err):
 
 
 class Turns:
-    """Asks each AI in order until one answers. One that failed is left alone for a while."""
+    """Asks each AI in order until one answers. One that failed is left alone for a while.
+    Everything private goes through here, so here is where numbers, codes, addresses and links are hidden."""
     REST = {"paused": 3600, "other": 120}
 
     def __init__(self, readers, searchers):
@@ -189,6 +191,8 @@ class Turns:
         for ai in ais:
             if time.time() < self.rest.get(ai.name, 0) or ais is self.readers and not ai.private:
                 continue
+            if ais is self.readers:
+                getattr(asked, "names", set()).add(ai.name)          # even if it fails: it has seen it
             try:
                 out = getattr(ai, what)(*args)
                 self.last = ai.name
@@ -204,20 +208,20 @@ class Turns:
         raise AIError("paused: no AI is available" if not errors or any("paused" in e for e in errors) else errors[-1])
 
     def extract_charges(self, text):
-        return self._each(self.readers, "extract_charges", text)
+        return self._each(self.readers, "extract_charges", mask(text))
 
     def read_receipts(self, emails):
-        return self._each(self.readers, "read_receipts", emails)
+        return self._each(self.readers, "read_receipts", [{**m, **{k: hide(m[k]) for k in ("from", "subject", "text")}} for m in emails])
 
     def find_contact(self, company):
         return self._each(self.searchers, "find_contact", company, until=bool)          # if one finds nothing that checks out, the next one may
 
     def wants(self, text):
-        return self._each(self.readers, "wants", text)
+        return self._each(self.readers, "wants", hide(text))
 
     def agrees_cancelled(self, text):
         try:
-            return self._each(self.readers, "judge_cancelled", text)
+            return self._each(self.readers, "judge_cancelled", hide(text))
         except AIError:
             return None
 

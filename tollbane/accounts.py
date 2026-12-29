@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
-from .db import iso
+from .db import iso, private
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, joined_at TEXT NOT NULL,
@@ -50,6 +50,7 @@ class Accounts:
     def __init__(self, path, clock=None):
         self.clock, self.lock = clock or (lambda: datetime.now(timezone.utc)), threading.RLock()
         self.conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        private(path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
@@ -270,6 +271,10 @@ class Accounts:
 
     def sign_out(self, session):
         self._run("DELETE FROM sessions WHERE token_hash=?", _hash(session))
+
+    def sign_out_all(self, person_id):
+        """Every browser, for a lost phone."""
+        self._run("DELETE FROM sessions WHERE person_id=?", person_id)
 
     # AI costs the owner money -------------------------------------------------
 

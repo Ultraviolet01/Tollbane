@@ -5,7 +5,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from . import billing, leaks, spots
-from .ai import AIError
+from .ai import AIError, asked
 from .db import iso
 from .logos import key_of
 from .reader import SYMBOLS, company_of, parse_amount, parse_date
@@ -101,7 +101,7 @@ class Scanner:
                     self.store.run("DELETE FROM spotted WHERE id=?", row["id"])
             self.store.run("DELETE FROM clues WHERE kind IN ('fee','place')")
             self.store.put("looks_for", LOOKS_FOR)
-        self.spotted = set()
+        self.spotted, asked.names = set(), set()
         looked, trouble, notes, new, self.total, self.count = set(), [], [], 0, 0, 0
         while box := next((b for b in self.services.gmail.boxes if b.address not in looked), None):      # one may be added in the meantime
             looked.add(box.address)
@@ -119,7 +119,8 @@ class Scanner:
         found = leaks.scan(self.store)
         subs = len({f["sub_id"] for f in found})
         self._put(state="done", read=self.total, found=subs, note=" ".join(notes), boxes=sorted(looked))
-        self.store.log("Gmail scanned", "ok", f"{self.total} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept.")
+        self.store.log("Gmail scanned", "ok", f"{self.total} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept."
+                       + (f" Read by {' and '.join(sorted(asked.names))}." if asked.names else ""))
         self.tell(found, [s for s in spots.visible(self.store) if s["id"] in self.spotted], self.total, self.alone)
 
     def _look(self, gmail):
