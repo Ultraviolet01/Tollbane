@@ -7,7 +7,7 @@ from urllib.parse import quote as percent
 
 import segno
 
-from . import asks, checker, leaks, logos, ownphone, steps
+from . import asks, checker, leaks, logos, ownphone, sight, steps
 from .leaks import money, totals, yearly
 
 ICONS = {
@@ -466,11 +466,14 @@ def paste_box(sub, token, label="Paste what they wrote"):
 
 
 def picture_question(sub, shown, token):
-    """Tollbane can't read a picture, so it asks, and says who confirmed it."""
-    i = sub["id"]
+    """Tollbane reads it first and says what it found. Then the person decides, because anybody can make a picture."""
+    i, seen = sub["id"], shown["seen"]
+    against = bool(seen and seen["kind"] == "no")
+    yes, no = press("I’m sure it’s cancelled" if against else "Yes, it’s cancelled", f"/sub/{i}/pictured", token, "white" if against else "", answer="yes"), press("Not clearly", f"/sub/{i}/pictured", token, "" if against else "white", answer="no")
     return f'''{back()}<section class="card pad gold"><h2 class="h3">Does it clearly say your {e(sub["company"])} subscription is cancelled?</h2>{_shot(i, shown)}
-<div class="wrapf g12">{press("Yes, it’s cancelled", f"/sub/{i}/pictured", token, answer="yes")}{press("Not clearly", f"/sub/{i}/pictured", token, "white", answer="no")}</div>
-<p class="s">Tollbane can’t check a picture itself, so this is marked “Confirmed by you”. The company’s own email is stronger proof.</p></section>'''
+<p class="{"bad" if against else "note"}">{e(sight.told(seen, sub["company"]))}</p>
+<div class="wrapf g12">{no + yes if against else yes + no}</div>
+<p class="s">This is marked “Confirmed by you”, because a picture can be edited. The company’s own email is stronger proof.</p></section>'''
 
 
 def _shot(i, x):
@@ -598,7 +601,8 @@ def not_proven(sub, proof, why, checks, token):
                    f'<span class="sr">: {"yes" if ok else "no"}</span></span></li>' for ok, label in checks)
     title = two(f"{name} replied,", "but never said <em>cancelled.</em>") if said and not checks_yes(checks) else two(f"{name} isn’t", "<em>proven cancelled.</em>")
     return f'''{back()}<div class="col g16 start">{pill("no", "Not proof")}{title}</div>{said}<div class="split"><div>{f'<ul class="lines" aria-label="What Tollbane checked">{rows}</ul>' if rows else ""}<p class="p p17" style="padding-top:12px">{e(why)}</p></div>
-<div class="col g12">{press("Ask for written proof", f"/sub/{i}/followup", token, "big full", "mail")}{press("I’ll handle it", f"/sub/{i}/self", token, "white big full")}<p class="p center">You’ll see the email before it’s sent.</p></div></div>'''
+<div class="col g12">{press("Ask for written proof", f"/sub/{i}/followup", token, "big full", "mail")}{press("I’ll handle it", f"/sub/{i}/self", token, "white big full")}<p class="p center">You’ll see the email before it’s sent.</p></div></div>
+<details class="whole"><summary>Did they write again, or do you have a screenshot?</summary><div class="col" style="gap:26px;padding-top:12px">{paste_box(sub, token)}</div></details>'''
 
 
 def checks_yes(checks):
@@ -725,7 +729,7 @@ def privacy(practice, gmail):
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
-<li>The name and email you give for cancelling, an account number if you add one, what you approve, what companies reply, screenshots you add, and every step taken.</li></ul>
+<li>The name and email you give for cancelling, an account number if you add one, what you approve, what companies reply, screenshots you add, and every step taken. Tollbane reads the words in a screenshot on its own server, so the picture isn’t sent to an AI service.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
 <li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>When a company answers, or something waits for you, you get a message in Telegram. Without Telegram, Tollbane sends an email from your Gmail to yourself. You can turn that off in Settings.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}

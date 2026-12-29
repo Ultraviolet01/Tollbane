@@ -8,7 +8,7 @@ import time
 from datetime import date, datetime, timedelta
 from html import escape as e, unescape
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, spots, steps, voice
+from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, sight, spots, steps, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
@@ -610,8 +610,10 @@ class Bot:
             return self.say("I'm not waiting for a picture. For statements, please send the file itself (CSV or PDF).")
         self.keep_picture(pending["sub"], self.tg.download(message["photo"][-1]["file_id"]))
         self.store.put("pending", {})
-        self.say("🖼 Saved. Does it clearly say the subscription <b>is cancelled</b>?",
-                 [[b("Yes, it's cancelled", f"photo:{pending['sub']}:yes")], [b("Not clearly", f"photo:{pending['sub']}:no")]])
+        sub = self.store.sub(pending["sub"])
+        seen = self.picture(sub)["seen"] if self.picture(sub) else None
+        self.say(f"🖼 Saved. {e(sight.told(seen, sub['company']))}\n\nDoes it clearly say the subscription <b>is cancelled</b>?",
+                 [[b("I'm sure it's cancelled" if seen and seen["kind"] == "no" else "Yes, it's cancelled", f"photo:{pending['sub']}:yes")], [b("Not clearly", f"photo:{pending['sub']}:no")]])
 
     def keep_picture(self, sub_id, data, ending="jpg"):
         """Saves a screenshot, from the chat or the website, until the person says what it shows."""
@@ -621,18 +623,29 @@ class Bot:
         name = f"proof/{digest[:16]}.{ending}"
         (self.cfg.data_dir / name).write_bytes(data)
         self.worker.save_proof(sub_id, None, "self", "screenshot", "Sent by you", "",
-                               checker.Verdict("supporting", "A screenshot from you. Tollbane can't check a picture itself."), file=name, digest=digest)
-        self.store.put("picture", self.store.one("SELECT max(id) id FROM proof WHERE sub_id=? AND kind='screenshot'", sub_id)["id"])
+                               checker.Verdict("supporting", "A screenshot from you."), file=name, digest=digest)
+        self._look(self.store.one("SELECT * FROM proof WHERE id=(SELECT max(id) FROM proof WHERE sub_id=? AND kind='screenshot')", sub_id), data)
+
+    def _look(self, row, data):
+        seen = sight.look(data, self.store.sub(row["sub_id"])["company"])
+        self.store.put("picture", {"id": row["id"], "seen": seen})
+        return seen
 
     def picture(self, sub):
-        """The screenshot that is waiting for an answer, or None."""
-        return self.store.one("SELECT * FROM proof WHERE id=? AND sub_id=?", self.store.get("picture") or 0, sub["id"]) if sub["status"] in ("waiting", "not_proven") else None
+        """The screenshot that is waiting for an answer, with what Tollbane read in it as "seen", or None."""
+        kept = self.store.get("picture") or {}
+        old = isinstance(kept, int)                       # saved before Tollbane could read them
+        row = self.store.one("SELECT * FROM proof WHERE id=? AND sub_id=?", kept if old else kept.get("id", 0), sub["id"]) if sub["status"] in ("waiting", "not_proven") else None
+        path = self.cfg.data_dir / row["file"] if row else None
+        if not row or not path.is_file():
+            return None
+        return {**dict(row), "seen": self._look(row, path.read_bytes()) if old else kept["seen"]}
 
     def _photo_answer(self, sub, answer):
         ok, shown = answer == "yes", self.picture(sub)
         if shown:
-            self.store.run("UPDATE proof SET reason=? WHERE id=?", "You said it shows the cancellation." if ok else "You said it doesn't clearly show the cancellation.", shown["id"])
-            self.store.put("picture", 0)
+            self.store.run("UPDATE proof SET reason=? WHERE id=?", sight.outcome(shown["seen"], ok), shown["id"])
+            self.store.put("picture", {})
         self.worker.settle(sub["id"], checker.Verdict(checker.CANCELLED, "You confirmed it from the screenshot.") if ok
                            else checker.Verdict(checker.NOT_PROVEN, "The screenshot doesn't clearly say it's cancelled."), "user")
 

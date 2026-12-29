@@ -7,7 +7,7 @@ import pytest
 
 from test_alerts import approve, asked
 from test_gmail import Browser, build, finish_scan, google, me, with_google  # noqa: F401
-from tollbane import evidence, web
+from tollbane import evidence, sight, web
 
 PNG, JPG, WEBP = b"\x89PNG\r\n\x1a\n" + b"p" * 50, b"\xff\xd8\xff" + b"j" * 50, b"RIFF\x00\x00\x00\x00WEBP" + b"w" * 50
 
@@ -23,6 +23,14 @@ def waiting(house, clock, google):  # noqa: F811
     approve(house, clock, b, app)
     b.get("/sub/1")
     return b, app
+
+
+@pytest.fixture(autouse=True)
+def eyes(monkeypatch):
+    """What is written in the picture. The real reader is tried in test_sight.py."""
+    said = {"text": "Your Fitgym membership has been cancelled."}
+    monkeypatch.setattr(sight, "words", lambda data: said["text"])
+    return said
 
 
 def show(b, data=PNG, sub=1, token=None):
@@ -42,10 +50,37 @@ def test_adding_one_and_saying_yes(waiting):
     assert b.raw == PNG and b.code == 200
     page = b.get("/sub/1").post("/sub/1/pictured", answer="yes").text
     assert app.store.sub(1)["confirmed_by"] == "user" and "Confirmed by you" in page and "didn’t hear it from the company itself" in page and ">Proven<" not in page
+    assert "Tollbane read “Your Fitgym membership has been cancelled” in it" in page
     assert "Does it clearly say" not in page and f"/sub/1/picture/{picture['id']}" in page                    # still there to look at
     _, pack = evidence.build(app.store, app.cfg, 1)
     files = zipfile.ZipFile(io.BytesIO(pack))
     assert any(files.read(n) == PNG for n in files.namelist())
+
+
+def test_both_look_at_it(waiting, eyes):
+    b, app = waiting
+    show(b)
+    page = b.get("/sub/1").text
+    assert "Tollbane read this in it: “Your Fitgym membership has been cancelled”. That says it’s cancelled." in page and "Yes, it’s cancelled" in page
+    b.post("/sub/1/pictured", answer="no")                                    # reading it is never enough by itself
+    assert app.store.sub(1)["status"] == "not_proven"
+    eyes["text"] = "Fitgym Premium\nRenews 24 December 2027\nCancel Subscription"
+    show(b, JPG)
+    page = b.get("/sub/1").text
+    assert "Careful. Tollbane read this in it: “Renews 24 December 2027”. That doesn’t say it’s cancelled." in page and "I’m sure it’s cancelled" in page
+    page = b.post("/sub/1/pictured", answer="yes").text                       # they may know better, and it is written down who said what
+    assert "but Tollbane read “Renews 24 December 2027” in it" in page and app.store.sub(1)["confirmed_by"] == "user" and ">Proven<" not in page
+
+
+def test_when_it_cannot_be_read(waiting, eyes):
+    b, app = waiting
+    eyes["text"] = None
+    show(b)
+    assert "Tollbane can’t check a picture itself" in b.get("/sub/1").text
+    app.store.put("picture", app.store.one("SELECT max(id) id FROM proof")["id"])                # one that was waiting before this existed
+    eyes["text"] = "Streambox. Your plan was cancelled."
+    page = b.get("/sub/1").text
+    assert "That says it’s cancelled. It doesn’t show the name Fitgym" in page
 
 
 def test_not_clearly_is_not_proof(waiting):
@@ -53,6 +88,7 @@ def test_not_clearly_is_not_proof(waiting):
     show(b, JPG)
     page = b.get("/sub/1").post("/sub/1/pictured", answer="no").text
     assert app.store.sub(1)["status"] == "not_proven" and "doesn't clearly show" in page and "Does it clearly say" not in page
+    assert 'data-upload="/sub/1/picture"' in page and "do you have a screenshot?" in page
     assert show(b, WEBP)[0] == 200                                            # they can try again with a better one
     before = app.store.sub(1)["status"]
     b.get("/sub/1").post("/sub/1/pictured", answer="yes")
