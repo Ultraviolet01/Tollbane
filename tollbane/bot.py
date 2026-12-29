@@ -200,7 +200,7 @@ class Bot:
             return self._text(text)                       # they are telling us how their call went
         want, names = voice.understand(text, list(known))
         found = [x for n in names for x in known[n]]
-        subs = {s["company_key"] for kind, s in found if kind == "sub"}
+        subs = {leaks.brand(s["company_key"]) for kind, s in found if kind == "sub"}
         found = [(kind, s) for kind, s in found if kind == "sub" or s["company_key"] not in subs]       # not the same one twice
         if want == "yes":
             self.say("🔒 I don't take a spoken yes, because anybody could say it. Please tap <b>Approve</b> yourself.")
@@ -221,9 +221,19 @@ class Bot:
             return self._subs("")
         if want == "scan":
             return self._scan("")
+        if not want and len(found) == 1:                  # only the name: ask about that one
+            return self._this_one(*found[0])
         if want == "list" or found:
             return self._subs("")
         self.say("I can cancel something, keep it, scan your Gmail or list your subscriptions. Try “cancel my Netflix”.")
+
+    def _this_one(self, kind, s):
+        """They said a company and nothing else."""
+        if kind == "spot":
+            return self._noticed([s])
+        ask = s["status"] in ("active", "keep", "unsure", "not_proven")
+        self.say(self._row(s, spots.visible(self.store)) + ("\n\nWhat should I do?" if ask else ""),
+                 [[b("✂️ Cancel it", f"cancel:{s['id']}"), b("👍 Keep", f"keep:{s['id']}")]] if ask else None)
 
     # buttons ------------------------------------------------------------------
 
@@ -782,19 +792,24 @@ class Bot:
             sub, p = self.store.sub(a["sub_id"]), json.loads(a["payload"])
             self._card(a, p, sub) if a["action"] != "dispute" else self._dispute(sub)
 
+    def _row(self, s, seen):
+        """One subscription, with its trial or notice if it has one."""
+        state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
+        watch = leaks.watch_state(self.store, s)
+        note = "" if s["status"] == "cancelled" else next((self.spot_line(x) for x in seen if x["company_key"] == leaks.brand(s["company_key"])), "").replace(" Price not shown.", "")
+        return (f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}{f' · {e(self.on(s))}' if self.on(s) else ''}\n    {e(state)}" + (f". {e(watch)}" if watch else "")
+                + (f"\n    {e(note)}" if note else ""))
+
     def _subs(self, _):
         subs, seen = self.store.all("SELECT * FROM subscriptions ORDER BY status, company"), spots.visible(self.store)
         if not subs and not seen:
             return self.say("I don't know any subscriptions yet. Use /scan to look in your Gmail, or send me a bank statement.")
-        lines = []
-        for s in subs:
-            state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
-            watch = leaks.watch_state(self.store, s)
-            lines.append(f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}{f' · {e(self.on(s))}' if self.on(s) else ''}\n    {e(state)}" + (f". {e(watch)}" if watch else ""))
+        lines = [self._row(s, seen) for s in subs]
         rows = [[b(f"✂️ Cancel {s['company']}"[:40], f"cancel:{s['id']}")] for s in subs if s["status"] in ("active", "keep", "unsure", "not_proven")]
         if subs:
             self.say("\n".join(lines), rows[:20])
-        self._noticed(seen)
+        shown = {leaks.brand(s["company_key"]) for s in subs if s["status"] != "cancelled"}
+        self._noticed([s for s in seen if s["company_key"] not in shown])                              # those are in the list already
 
     def _status(self, _):
         count = {r["status"]: r["n"] for r in self.store.all("SELECT status, count(*) n FROM subscriptions GROUP BY status")}

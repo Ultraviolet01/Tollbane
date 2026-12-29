@@ -1,6 +1,7 @@
 """Voice notes: they start things, and never approve anything."""
 import pytest
 
+from tollbane import spots
 from tollbane.services import ServiceError
 from tollbane.voice import named, understand
 
@@ -60,6 +61,27 @@ def test_other_things_to_say(ear):
     assert "couldn't hear" in ear.talk("")
     assert "Please try again" in ear.talk(None)
     assert "<script>" not in ear.talk("<script>")
+
+
+def test_only_a_name_asks_about_that_one(ear):
+    said = ear.talk("Fitgym.")
+    assert "Fitgym" in said and "What should I do?" in said and "Streambox" not in said
+    assert [x["text"] for x in ear.screen.sent[-1]["buttons"]] == ["✂️ Cancel it", "👍 Keep"]
+    ear.press("Keep")
+    assert ear.store.one("SELECT status FROM subscriptions WHERE company='Fitgym'")["status"] == "keep"
+    assert "Streambox" in ear.talk("Fitgym and Streambox")                    # two names: the whole list
+
+
+def test_a_company_with_a_trial_is_shown_once(ear):
+    today = ear.clock().date()
+    spots.add(ear.store, "trial", "Paperkit", today, today, None, "USD")
+    said = ear.talk("Paperkit")                                                # nothing chosen yet
+    assert said.count("Paperkit") == 2 and "Free trial end" in said            # what it heard, and the one card
+    ear.talk("Cancel Paperkit")
+    for words in ("Paperkit", "What am I paying for?"):
+        said = ear.talk(words).replace("I heard: “Paperkit”", "")
+        assert said.count("Paperkit") == 1 and "Free trial end" in said
+    assert "Which one do you mean" not in ear.talk("Cancel Paperkit")
 
 
 def test_limits(ear):
