@@ -21,8 +21,10 @@ FILES = {p.name: p.read_bytes() for p in STATIC.iterdir()}
 TYPES = {"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "woff2": "font/woff2", "jpg": "image/jpeg", "txt": "text/plain; charset=utf-8"}
 VERSION = hashlib.sha256(b"".join(FILES[k] for k in sorted(FILES))).hexdigest()[:10]
 SESSION, SIGNIN, GOOGLE = "__Host-tollbane", "__Host-signin", "__Host-google"
-MAX_FILE, MAX_FORM, MAX_VOICE = 15_000_000, 200_000, 2_000_000
-RAW = ("statement", "listen")                            # these send a file, not a form
+MAX_FILE, MAX_FORM, MAX_VOICE, MAX_PICTURE, MOST_PICTURES = 15_000_000, 200_000, 2_000_000, 8_000_000, 10
+RAW = ("statement", "listen", "picture")                 # these send a file, not a form
+SENDS_FILE = re.compile(r"/statement|/listen|/sub/\d{1,9}/picture")
+PICTURES = {b"\xff\xd8\xff": ("jpg", "image/jpeg"), b"\x89PNG\r\n\x1a\n": ("png", "image/png"), b"RIFF": ("webp", "image/webp")}      # told apart by how they start, not by their name
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'; "
                                "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -59,7 +61,7 @@ def missing():
 
 
 def limit(path):
-    return MAX_FILE if path == "/statement" else MAX_VOICE if path == "/listen" else MAX_FORM
+    return MAX_FILE if path == "/statement" else MAX_VOICE if path == "/listen" else MAX_PICTURE if SENDS_FILE.fullmatch(path) else MAX_FORM
 
 
 def respond(house, method, target, headers, body=b""):
@@ -96,7 +98,7 @@ def respond(house, method, target, headers, body=b""):
     if not person:
         if method == "GET" and Room.finds(path):
             return go("/login")
-        return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if path in ("/statement", "/listen") else go("/login")
+        return missing() if method == "GET" else data({"error": "Please sign in again."}, 401) if SENDS_FILE.fullmatch(path) else go("/login")
     return Room(house, person, session).respond(method, path, query, headers, body)
 
 
@@ -189,6 +191,7 @@ class Room:
         ("GET", r"/sub/(\d{1,9})", "sub"), ("GET", r"/sub/(\d{1,9})/state", "state"), ("GET", r"/sub/(\d{1,9})/reach", "reach"), ("GET", r"/sub/(\d{1,9})/evidence", "evidence"), ("GET", r"/sub/(\d{1,9})/recording/(\d{1,9})", "recording"),
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/unsure", "unsure"), ("POST", r"/sub/(\d{1,9})/dispute", "dispute"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
+        ("POST", r"/sub/(\d{1,9})/picture", "picture"), ("POST", r"/sub/(\d{1,9})/pictured", "pictured"), ("GET", r"/sub/(\d{1,9})/picture/(\d{1,9})", "show_picture"),
         ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/alerts", "alerts"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
@@ -516,7 +519,9 @@ class Room:
             body = pages.kept(sub, "", self.token)
         else:
             return self.reach(sub)
-        body += "" if live else pages.talk(sub, self._talk(sub), self.store.all("SELECT * FROM activity WHERE sub_id=? ORDER BY id", sub["id"]))
+        if shown := self.bot.picture(sub):
+            body = pages.picture_question(sub, shown, self.token)      # one question at a time
+        body += "" if live else pages.talk(sub, [x for x in self._talk(sub) if not shown or x.get("id") != shown["id"] or x["kind"] != "screenshot"], self.store.all("SELECT * FROM activity WHERE sub_id=? ORDER BY id", sub["id"]))
         if watching:
             body = f'<div class="col" style="gap:26px" data-watch="/sub/{sub["id"]}/state" data-mark="{self._mark(sub)}">{body}</div>'
         return self.inside("Overview", name, body)
@@ -713,6 +718,32 @@ class Room:
         if text and sub["status"] in ("waiting", "not_proven") and not self._leaving(sub):
             self.bot.take_reply(sub, text)
         return go(f"/sub/{sub['id']}")
+
+    def picture(self, sub):
+        """A screenshot of what the company said. Only the person can say what it shows."""
+        ending, _ = next((v for start, v in PICTURES.items() if self.body.startswith(start)), ("", ""))
+        if not ending or ending == "webp" and self.body[8:12] != b"WEBP":
+            return data({"error": "Please choose a picture: a PNG, JPG or WebP."}, 400)
+        if sub["status"] not in ("waiting", "not_proven") or self._leaving(sub):
+            return data({"error": "There’s nothing to prove here right now."}, 409)
+        if self.store.one("SELECT count(*) n FROM proof WHERE sub_id=? AND kind='screenshot'", sub["id"])["n"] >= MOST_PICTURES:
+            return data({"error": f"You’ve added {MOST_PICTURES} screenshots, which is the most for one subscription."}, 409)
+        self.bot.keep_picture(sub["id"], self.body, ending)
+        return data({"go": f"/sub/{sub['id']}"})
+
+    def pictured(self, sub):
+        if self.bot.picture(sub):
+            self.bot._photo_answer(sub, "yes" if self.form.get("answer") == "yes" else "no")
+        return go(f"/sub/{sub['id']}")
+
+    def show_picture(self, sub, proof_id):
+        row = self.store.one("SELECT file FROM proof WHERE id=? AND sub_id=? AND kind='screenshot'", proof_id, sub["id"])
+        path = self.cfg.data_dir / row["file"] if row else None
+        if not path or not path.is_file():
+            return missing()
+        shown = path.read_bytes()
+        kind = next((v[1] for start, v in PICTURES.items() if shown.startswith(start)), "")
+        return Reply(shown, 200, kind) if kind else missing()
 
     # approving ----------------------------------------------------------------
 

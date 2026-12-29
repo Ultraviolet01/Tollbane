@@ -127,7 +127,7 @@ To run on your own computer instead: set the same values and use `python -m toll
 ## Known limits
 
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
-- It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
+- It doesn't automate websites or app stores. It guides you and keeps your screenshot, which you can add on the website or in Telegram. It can't read a picture, so it is labelled "Confirmed by you".
 - It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
 - To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available, with card and account numbers, codes, links and the name part of email addresses hidden. Your own name is hidden too, when Tollbane knows it. Other people's names in an email are not. Tollbane can't delete what a service received: how long it is kept is up to that service. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
@@ -227,7 +227,7 @@ On the live server, the night of 28 to 29 December 2026 passed with nobody using
 
 ## Tests
 
-There are 388 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
+There are 398 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
@@ -236,6 +236,7 @@ There are 388 automated tests. They need no accounts and contact nobody. GitHub 
 | One yes allows one action, once, and Stop works | `test_flow.py`, `test_real.py` |
 | "You're all set!" is never proof | `test_checker.py` |
 | Contacts come only from the company's own pages | `test_contact.py` |
+| A screenshot is seen only by you, and never counts as the company's word | `test_picture.py` |
 | What a company asks for reaches you, and you answer it | `test_asks.py`, `test_number.py` |
 | People never see each other's data | `test_safety.py`, `test_web.py`, `test_asks.py` |
 | Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |

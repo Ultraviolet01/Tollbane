@@ -459,7 +459,22 @@ def sending(sub, job, seconds, window, token):
 def paste_box(sub, token, label="Paste what they wrote"):
     return f'''<form class="card pad" method="post" action="/sub/{sub["id"]}/paste"><input type="hidden" name="token" value="{token}">
 <label class="field"><span>{label}</span><textarea name="text" required maxlength="20000" placeholder="Paste their email or the confirmation page here"></textarea></label>
-<button class="btn">Check it</button><p class="s">For a screenshot, send it to the bot in Telegram.</p></form>'''
+<button class="btn">Check it</button></form>
+<div class="card pad"><h2 class="h3">Or show a screenshot</h2><form class="drop" data-upload="/sub/{sub["id"]}/picture" data-most="8" data-token="{token}"><input class="sr" type="file" id="picture" accept="image/png,image/jpeg,image/webp">
+<label class="btn white" for="picture">{icon("file", 19)}Choose a picture</label><span class="s wide">or drop it here</span></form>
+<p class="bad" role="alert" hidden data-error></p><p role="status" class="p center" hidden data-status>Saving your screenshot…</p></div>'''
+
+
+def picture_question(sub, shown, token):
+    """Tollbane can't read a picture, so it asks, and says who confirmed it."""
+    i = sub["id"]
+    return f'''{back()}<section class="card pad gold"><h2 class="h3">Does it clearly say your {e(sub["company"])} subscription is cancelled?</h2>{_shot(i, shown)}
+<div class="wrapf g12">{press("Yes, it’s cancelled", f"/sub/{i}/pictured", token, answer="yes")}{press("Not clearly", f"/sub/{i}/pictured", token, "white", answer="no")}</div>
+<p class="s">Tollbane can’t check a picture itself, so this is marked “Confirmed by you”. The company’s own email is stronger proof.</p></section>'''
+
+
+def _shot(i, x):
+    return f'<a class="shot" href="/sub/{i}/picture/{x["id"]}"><img src="/sub/{i}/picture/{x["id"]}" alt="Your screenshot of what they said"></a>'
 
 
 def needs(sub, items, known, token, words="", problem="", number=""):
@@ -564,7 +579,7 @@ def talk(sub, items, steps):
             lines = "".join(bubble(ours, "Tollbane" if ours else name, words) for ours, words in checker.turns(x["text"]) if words.strip())
             out += f'<div class="card pad call"><div class="row g12">{tint("phone")}<div><h3 class="h3">Phone call</h3><span class="s">{when}</span></div></div>{sound}<div class="talk">{lines}</div>{second}</div>'
         elif x["kind"] == "screenshot":
-            out += f'<p class="s">You added a screenshot of what they said, {when}. It’s in the download.</p>'
+            out += f'<div class="said"><span class="s">Your screenshot, {when}</span>{_shot(sub["id"], x)}</div>'
         else:
             ours = x["kind"] == "sent-copy"
             out += bubble(ours, f'{"You sent" if ours else e(x["source"])}, {when}', x["text"] or "")
@@ -710,7 +725,7 @@ def privacy(practice, gmail):
     mode = "<p>Tollbane is in <strong>practice mode</strong>. A made-up company answers, so nothing real is contacted or cancelled.</p>" if practice else ""
     return flow(None, f'''{head("Your data,", "in plain words.")}<div class="card pad prose">{mode}
 <h2>What is saved</h2><ul><li>Your name and email from Google, or your Telegram ID, first name and username, so you can sign in.</li><li>The payments you make: date, company and amount. If you send a bank statement, the file itself isn’t kept.</li>
-<li>The name and email you give for cancelling, an account number if you add one, what you approve, what companies reply, and every step taken.</li></ul>
+<li>The name and email you give for cancelling, an account number if you add one, what you approve, what companies reply, screenshots you add, and every step taken.</li></ul>
 <h2>Where it goes</h2><ul><li>It’s stored on a private server at Fly.io. Each person has a separate database.</li><li>If you connect Telegram, messages go through it. A voice note, or anything you say on the site instead of typing, goes to Deepgram to be turned into text. The recording isn’t kept or used for training.</li>
 <li>To look up how to cancel, the company’s name goes to Anthropic’s AI, which searches the web, or to one of the others if it isn’t available. Company replies may go to one of the three services above, for a second check and to spot what the company needs from you.</li>
 <li>Company logos are fetched by Tollbane’s own server from Google and the App Store, by company only. Neither learns who you are.</li><li>A PDF that can’t be read the simple way also goes to an AI service, with long card numbers hidden.</li><li>Requests you approve go to the company you chose.</li><li>When a company answers, or something waits for you, you get a message in Telegram. Without Telegram, Tollbane sends an email from your Gmail to yourself. You can turn that off in Settings.</li><li>After every answer, and once a day, a locked copy of everything is saved in Box, so nothing is lost if the server breaks. Box can’t read it.</li></ul><h2>What helps other people</h2><ul><li>Tollbane remembers how a company answered: by email or phone, how long it took, and whether it tried a fee, pause or offer. It never keeps who asked, what they paid or what was written.</li></ul>{google}

@@ -101,15 +101,14 @@ if (mic && navigator.mediaDevices && window.MediaRecorder) {
   });
 }
 
-// Sending a statement.
-const drop = $("[data-upload]");
-if (drop) {
-  const error = $("[data-error]"), status = $("[data-status]"), input = $("input", drop);
+// Sending a file: a statement, or a screenshot.
+document.querySelectorAll("[data-upload]").forEach((drop) => {
+  const card = drop.parentElement, error = $("[data-error]", card), status = $("[data-status]", card), input = $("input", drop), most = +(drop.dataset.most || 15);
   const say = (text) => { error.textContent = text; error.hidden = !text; };
   const send = async (file) => {
     if (!file || !status.hidden) return;
     say("");
-    if (file.size > 15000000) return say("That file is over 15 MB. Please send one statement at a time.");
+    if (file.size > most * 1e6) return say(`That file is over ${most} MB. Please send a smaller one.`);
     status.hidden = false;
     let answer = {};
     try {
@@ -124,4 +123,4 @@ if (drop) {
   input.addEventListener("change", () => send(input.files[0]));
   ["dragover", "dragleave", "drop"].forEach((n) => drop.addEventListener(n, (ev) => { ev.preventDefault(); drop.classList.toggle("over", n === "dragover"); }));
   drop.addEventListener("drop", (ev) => send(ev.dataTransfer.files[0]));
-}
+});

@@ -608,20 +608,31 @@ class Bot:
         pending = self.store.get("pending") or {}
         if pending.get("kind") != "proof":
             return self.say("I'm not waiting for a picture. For statements, please send the file itself (CSV or PDF).")
-        data = self.tg.download(message["photo"][-1]["file_id"])
-        digest = hashlib.sha256(data).hexdigest()
-        folder = self.cfg.data_dir / "proof"
-        folder.mkdir(parents=True, exist_ok=True)
-        name = f"proof/{digest[:16]}.jpg"
-        (self.cfg.data_dir / name).write_bytes(data)
-        self.worker.save_proof(pending["sub"], None, "self", "screenshot", "Sent by you", "",
-                               checker.Verdict("supporting", "A screenshot from the owner. I can't check a picture myself."), file=name, digest=digest)
+        self.keep_picture(pending["sub"], self.tg.download(message["photo"][-1]["file_id"]))
         self.store.put("pending", {})
         self.say("🖼 Saved. Does it clearly say the subscription <b>is cancelled</b>?",
                  [[b("Yes, it's cancelled", f"photo:{pending['sub']}:yes")], [b("Not clearly", f"photo:{pending['sub']}:no")]])
 
+    def keep_picture(self, sub_id, data, ending="jpg"):
+        """Saves a screenshot, from the chat or the website, until the person says what it shows."""
+        digest = hashlib.sha256(data).hexdigest()
+        folder = self.cfg.data_dir / "proof"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"proof/{digest[:16]}.{ending}"
+        (self.cfg.data_dir / name).write_bytes(data)
+        self.worker.save_proof(sub_id, None, "self", "screenshot", "Sent by you", "",
+                               checker.Verdict("supporting", "A screenshot from you. Tollbane can't check a picture itself."), file=name, digest=digest)
+        self.store.put("picture", self.store.one("SELECT max(id) id FROM proof WHERE sub_id=? AND kind='screenshot'", sub_id)["id"])
+
+    def picture(self, sub):
+        """The screenshot that is waiting for an answer, or None."""
+        return self.store.one("SELECT * FROM proof WHERE id=? AND sub_id=?", self.store.get("picture") or 0, sub["id"]) if sub["status"] in ("waiting", "not_proven") else None
+
     def _photo_answer(self, sub, answer):
-        ok = answer == "yes"
+        ok, shown = answer == "yes", self.picture(sub)
+        if shown:
+            self.store.run("UPDATE proof SET reason=? WHERE id=?", "You said it shows the cancellation." if ok else "You said it doesn't clearly show the cancellation.", shown["id"])
+            self.store.put("picture", 0)
         self.worker.settle(sub["id"], checker.Verdict(checker.CANCELLED, "You confirmed it from the screenshot.") if ok
                            else checker.Verdict(checker.NOT_PROVEN, "The screenshot doesn't clearly say it's cancelled."), "user")
 
