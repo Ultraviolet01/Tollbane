@@ -260,7 +260,10 @@ def test_not_checked_is_not_all_clear(ready):
     ready.type("Your membership has been cancelled.")
     ready.type("/subs")
     assert "Not checked yet" in ready.last()
-    ready.upload("j.csv", b"Date,Description,Amount\n2027-01-20,CAFE,-3.00\n")
+    ready.upload("i.csv", b"Date,Description,Amount\n2027-01-19,CAFE,-3.00\n")
+    ready.type("/subs")
+    assert "doesn't show 2026-12-28" in ready.last()     # a statement that skips the day proves nothing
+    ready.upload("j.csv", b"Date,Description,Amount\n2026-12-29,CAFE,-3.00\n2027-01-20,CAFE,-3.00\n")
     ready.type("/subs")
     assert "No new charge in your statement up to 2027-01-20" in ready.last()
 

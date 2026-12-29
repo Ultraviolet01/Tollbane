@@ -142,7 +142,7 @@ def _leaks(sub, found, charges, covered):
         for c in charges:
             if _d(c["date"]) > limit:
                 yield ("after_cancel", c["date"], f"charged you {money(c['cents'], c['currency'])} on {c['date']}, "
-                       f"after it confirmed cancelling on {sub['confirmed_at'][:10]}.")
+                       f"after it {'confirmed cancelling' if sub['confirmed_by'] == 'company' else 'was cancelled'} on {sub['confirmed_at'][:10]}.")
         return
     if not found:
         return
@@ -164,19 +164,3 @@ def _leaks(sub, found, charges, covered):
     if sub["status"] == "active":
         yield ("still_using", "once", f"charges {money(sub['cents'], sub['currency'])} every "
                f"{NAMES[sub['period_days']]}. Are you still using it?")
-
-
-def watch_state(store, sub):
-    """Honest answer to 'has it stopped billing?'"""
-    if not sub["confirmed_at"]:
-        return None
-    if store.one("SELECT 1 FROM leaks WHERE sub_id=? AND kind='after_cancel'", sub["id"]):
-        return "Billed again after cancelling"
-    covered = store.one("SELECT max(end) e FROM statements")["e"]
-    due = (_d(sub["next_bill"]) + timedelta(days=GRACE)).isoformat()
-    if covered and covered >= due:
-        return f"No new charge in your statement up to {covered}"
-    looked = ((store.get("scan") or {}).get("done_at") or "")[:10]
-    if looked >= due and store.one("SELECT 1 FROM charges WHERE company_key=? AND source='gmail'", sub["company_key"]):
-        return f"No new receipt in your Gmail up to {looked}. A bank statement would confirm it"
-    return "Not checked yet. Send me a statement from after " + due

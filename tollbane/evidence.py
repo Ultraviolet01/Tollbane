@@ -6,7 +6,7 @@ import zipfile
 from datetime import date, timedelta
 from html import escape
 
-from . import checker
+from . import after, checker
 from .leaks import GRACE, money, price
 
 NAMES = {"call-transcript": "The phone call", "second-transcript": "The same call, written down separately to check it", "recording": "Recording of the call", "email-reply": "Their email", "forwarded-reply": "Their email, forwarded",
@@ -63,6 +63,7 @@ def build(store, cfg, sub_id, letter=None):
         + f"<table><tr><td>Price</td><td>{escape(price(sub))}</td></tr>"
           f"<tr><td>Asked to cancel</td><td>{escape(sub['requested_at'] or 'not yet')}</td></tr>"
           f"<tr><td>Confirmed</td><td>{escape(sub['confirmed_at'] or 'not confirmed')}</td></tr>"
+          + (f"<tr><td>Checked since</td><td>{escape(after.state(store, sub)['text'])}</td></tr>" if sub["confirmed_at"] else "") +
           f"<tr><td>Reference</td><td>{escape(ref)}</td></tr>"
           f"<tr><td>History unchanged</td><td>{'Yes, checked' if store.log_intact() else 'NO: the history was altered'}</td></tr></table>"
           f"{'<h2>What was sent</h2>' + asked if asked else ''}<h2>What was said</h2>{said or '<p>Nothing yet.</p>'}<h2>Every step (UTC)</h2><table>{lines}</table>").encode()
@@ -88,7 +89,8 @@ def dispute_letter(store, sub, name):
                      sub["company_key"], sub["currency"], limit)
     ref = store.one("SELECT reference FROM proof WHERE sub_id=? AND reference!='' ORDER BY id DESC LIMIT 1", sub["id"])
     listed = "\n".join(f"- {c['date']}: {money(c['cents'], c['currency'])} ({c['raw']})" for c in late)
-    return (f"To my bank,\n\nI am disputing the following charges from {sub['company']}:\n{listed}\n\n"
-            f"I asked the company to cancel on {(sub['requested_at'] or '')[:10]} and it confirmed on "
-            f"{sub['confirmed_at'][:10]}." + (f" Its reference is {ref['reference']}." if ref else "")
+    asked, done = (sub["requested_at"] or "")[:10], sub["confirmed_at"][:10]
+    told = f"I asked the company to cancel on {asked} and it confirmed on {done}." if sub["confirmed_by"] == "company" else f"I cancelled this subscription. It was cancelled by {done}."
+    return (f"To my bank,\n\nI am disputing the following charges from {sub['company']}:\n{listed}\n\n{told}"
+            + (f" Its reference is {ref['reference']}." if ref else "")
             + f" The charges above came after that.\n\nThe evidence is attached.\n\n{name}\n")

@@ -10,7 +10,7 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import asks, billing, checker, evidence, leaks, lock, logos, ownphone, pages, phone, reader, spots, steps
+from . import after, asks, billing, checker, evidence, leaks, lock, logos, ownphone, pages, phone, reader, spots, steps
 from .accounts import SESSION_DAYS, code_for, form_token
 from .ai import AIError
 from .bot import EMAIL, ICONS
@@ -192,7 +192,7 @@ class Room:
         ("POST", r"/sub/(\d{1,9})/cancel", "cancel"), ("POST", r"/sub/(\d{1,9})/keep", "keep"), ("POST", r"/sub/(\d{1,9})/unsure", "unsure"), ("POST", r"/sub/(\d{1,9})/dispute", "dispute"), ("POST", r"/sub/(\d{1,9})/route", "route"),
         ("POST", r"/sub/(\d{1,9})/contact", "contact"), ("POST", r"/sub/(\d{1,9})/self", "by_hand"), ("POST", r"/sub/(\d{1,9})/paste", "paste"),
         ("POST", r"/sub/(\d{1,9})/picture", "picture"), ("POST", r"/sub/(\d{1,9})/pictured", "pictured"), ("GET", r"/sub/(\d{1,9})/picture/(\d{1,9})", "show_picture"),
-        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
+        ("POST", r"/sub/(\d{1,9})/followup", "followup"), ("POST", r"/sub/(\d{1,9})/answer", "answer"), ("GET", r"/sub/(\d{1,9})/call", "call"), ("POST", r"/sub/(\d{1,9})/call", "called"), ("POST", r"/sub/(\d{1,9})/direct", "direct"), ("POST", r"/sub/(\d{1,9})/theirs", "theirs"), ("GET", r"/approve/(\d{1,9})", "approval"), ("POST", r"/approve/(\d{1,9})", "decide"),
         ("POST", r"/job/(\d{1,9})/stop", "stop"), ("GET", "/history", "history"), ("GET", "/connections", "connections"), ("GET", "/settings", "settings"), ("GET", "/approvals", "approvals"), ("GET", "/connect", "connect"),
         ("POST", r"/spot/(\d{1,9})/cancel", "spot_cancel"), ("POST", r"/spot/(\d{1,9})/keep", "spot_keep"), ("GET", "/scan", "scan"), ("POST", "/scan", "start_scan"), ("GET", "/scan/state", "scan_state"), ("GET", "/telegram", "telegram"), ("POST", "/telegram/off", "telegram_off"), ("POST", "/weekly", "weekly"), ("POST", "/alerts", "alerts"), ("POST", "/gmail/remove", "remove_gmail"), ("GET", "/export", "export"),
         ("GET", "/erase", "erase"), ("POST", "/erase", "wipe"), ("GET", "/setup", "setup"), ("POST", "/setup", "save_setup"), ("POST", "/recovery", "recovery"),  ("POST", "/logout", "logout"))]
@@ -417,7 +417,11 @@ class Room:
         if self._late(sub):
             return "Charged you again after cancelling", "no", "New charge"
         if status == "cancelled":
-            return f"Cancelled on {pages.day(sub['confirmed_at'])}", "yes", "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you"
+            now = after.state(self.store, sub)
+            if now["kind"] == "ask":
+                return "Is a new charge theirs?", "no", "Needs you"
+            seen = f". No new charge up to {pages.day(now['until'])}" if now["kind"] == "clean" else ""
+            return f"Cancelled on {pages.day(sub['confirmed_at'])}{seen}", "yes", "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you"
         if status in ("waiting", "not_proven") and (needs := asks.still(self.store, sub["id"])):
             return asks.TITLES[needs[0]["kind"]], "no", "Needs you"
         if status == "not_proven":
@@ -435,11 +439,12 @@ class Room:
         seen = {s["company_key"] for s, *_ in spotted}     # shown there, so not twice
         ids, order = {s["id"] for s, _ in decide}, ["not_proven", "waiting", "cancelled", "keep", "unsure", "active"]
         rest = sorted([s for s in self.store.all("SELECT * FROM subscriptions ORDER BY company") if s["id"] not in ids and not (s["status"] == "active" and leaks.brand(s["company_key"]) in seen)], key=lambda s: order.index(s["status"]))
-        same = [s for s in rest if s["status"] == "cancelled" and not self._late(s)]
+        same = [s for s in rest if s["status"] == "cancelled" and not self._late(s) and not after.question(self.store, s)]
         info = {"any": bool(decide or rest or spotted), "spotted": spotted, "gmails": len(self.bot.gmails), "decide": decide, "currency": self.cfg.currency, "next": self._next_bill,
                 "total": leaks.total([s for s, _ in decide], self.cfg.currency),
                 "saved": leaks.total(same, self.cfg.currency), "rest": [(s, *self._line(s)) for s in rest]}
         info["scan"] = {**self.bot.scanner.state, "next": self.bot.scanner.next_day()} if self._can_scan() else None
+        info["maybe"] = [(s, c) for s in rest if (c := after.question(self.store, s))]
         info["waiting"], info["needs"] = self._waiting(), self._needing()
         return self.inside("Overview", "Overview", pages.home(info, self.token), 940, notice, code)
 
@@ -497,10 +502,10 @@ class Room:
             late = self._late(sub)
             body = pages.dispute(sub, late, self._letter(sub) if self._agreed(sub, late) else "", self.token)
         elif sub["status"] == "cancelled":
-            state = leaks.watch_state(self.store, sub)
-            if state.startswith("Not checked yet"):
-                state = f"After {pages.day((date.fromisoformat(sub['next_bill']) + timedelta(days=leaks.GRACE)).isoformat())}, send a new statement and Tollbane will check they really stopped"
-            body = pages.proven(sub, proof, state)
+            if charge := after.question(self.store, sub):
+                body = pages.theirs(sub, charge, after.LOOK_UP.get(after.taker(charge), ""), self.token)
+            else:
+                body = pages.proven(sub, proof, after.state(self.store, sub))
         elif needs := asks.still(self.store, sub["id"]) if sub["status"] in ("waiting", "not_proven") else []:
             body, watching = pages.needs(sub, needs, self.bot.company(sub), self.token, number=self.bot.number(sub)), True
         elif sub["status"] == "waiting":
@@ -568,6 +573,13 @@ class Room:
     def unsure(self, sub):
         self.bot.unsure(sub)
         return go("/home")
+
+    def theirs(self, sub):
+        """Their answer about a charge that might be from something they cancelled."""
+        charge = self.form.get("charge", "")
+        if self.form.get("answer") in ("yes", "no") and re.fullmatch(r"\d{1,9}", charge, re.A):
+            self.bot.theirs(sub, int(charge), self.form["answer"] == "yes")
+        return go(f"/sub/{sub['id']}")
 
     def _agreed(self, sub, late):
         """A dispute needs its own yes, for the newest charge."""

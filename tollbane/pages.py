@@ -90,6 +90,11 @@ def day(iso, year=False):
     return f"{d.day} {MONTHS[d.month - 1]}" + (f" {d.year}" if year else "")
 
 
+def days(text):
+    """2027-01-10 in a sentence, as 10 January."""
+    return re.sub(r"\d{4}-\d\d-\d\d", lambda m: day(m[0]), text)
+
+
 def qr(url, size=150, label="QR code that opens Telegram"):
     rows = [list(r) for r in segno.make(url, error="m", micro=False).matrix]
     path = "".join(f"M{x} {y}h1v1h-1z" for y, r in enumerate(rows) for x, on in enumerate(r) if on)
@@ -290,6 +295,7 @@ def home(data, token):
 <span class="p">{e(line)}</span></span>{pill(kind, label)}</a></li>''' for s, line, kind, label in data["rest"])
     ask = f'<a class="note row g12" href="/approvals" style="text-decoration:none">{icon("approve", 21)}<span class="fill"><strong>{data["waiting"]} waiting for your yes.</strong> Nothing is sent until you approve it.</span>{icon("arrow", 19)}</a>' if data["waiting"] else ""
     asked = "".join(f'''<li class="item gold">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>{asks.TITLES[n[0]["kind"]]}</p><p class="s any">“{e(n[0]["quote"][:160])}”</p></div>{link("See it", f"/sub/{s['id']}", "")}</li>''' for s, n in data["needs"])
+    asked += "".join(f'''<li class="item gold">{tile(s["company"])}<div style="flex:1 1 220px;min-width:0"><h2 class="h3">{e(s["company"])}</h2><p>Is this charge from them?</p><p class="s any">{money(c["cents"], c["currency"])} to “{e(c["company"])}” on {day(c["date"])}</p></div>{link("Answer", f"/sub/{s['id']}", "")}</li>''' for s, c in data["maybe"])
     asked = f'<ul class="col g12" aria-label="Needs something from you">{asked}</ul>' if asked else ""
     return (f'<div class="col g16">{top}{saved}</div>{asked}{ask}{look}{noticed("Trials and renewals" if t else "Coming up", "Cancel before the date if you don’t want to pay.", urgent)}'
             + (f'<section class="col g16">{'<h2 class="sm">Needs a decision</h2>' if data["spotted"] or m else ""}<ul class="col g12">{cards}</ul></section>' if cards else "")
@@ -613,10 +619,20 @@ def proven(sub, proof, watch):
     name, i, company = e(sub["company"]), sub["id"], sub["confirmed_by"] == "company"
     doc = lambda ic, t, s: f'<li class="row g12">{tint(ic)}<span><strong>{t}</strong><br><span class="s">{s}</span></span></li>'
     by = "" if company else '<p class="p p17">You confirmed this one. Tollbane didn’t hear it from the company itself.</p>'
-    return f'''{back()}<div class="col g16 start">{pill("yes", "Proven" if company else "Confirmed by you")}{two(f"{name} is", "<em>cancelled.</em>", "l")}{by}</div>{quote(proof) if proof and proof["text"] else ""}
+    return f'''{back()}<div class="col g16 start"><div class="wrapf g8">{pill("yes", "Proven" if company else "Confirmed by you")}{pill("yes", "Checked: no new charge") if watch["kind"] == "clean" else ""}</div>{two(f"{name} is", "<em>cancelled.</em>", "l")}{by}</div>{quote(proof) if proof and proof["text"] else ""}
 <ul class="wrapf" style="gap:18px 32px">{doc("file", "Receipt", "One page to show anyone")}{doc("mail", "Their reply", "Exactly as it arrived")}{doc("history", "Every step", "From your yes to theirs")}</ul>
 <div class="wrapf g12">{link("Download the evidence", f"/sub/{i}/evidence", "big", "download")}{link("Back to overview", "/home", "white big")}</div>
-<div class="band p17">{f'<strong>That’s {money(yearly(sub), sub["currency"])} a year.</strong> ' if sub["cents"] else ""}{e(watch)}.</div>'''
+<div class="band p17">{f'<strong>That’s {money(yearly(sub), sub["currency"])} a year.</strong> ' if sub["cents"] else ""}{e(days(watch["text"]).replace("'", "’"))}.</div>'''
+
+
+def theirs(sub, c, tip, token):
+    """A charge that may come from something they cancelled. The bank doesn't say, so only they can."""
+    name, i = e(sub["company"]), sub["id"]
+    ask = lambda label, word, kind: press(label, f"/sub/{i}/theirs", token, kind, busy="Checking…", charge=c["id"], answer=word)
+    return f'''{back()}<section class="card pad gold"><h2 class="h3">Is this charge from {name}?</h2>
+<p class="p17"><strong>{money(c["cents"], c["currency"])}</strong> on {day(c["date"], True)}. {"The receipt" if c["source"] == "gmail" else "Your statement"} says “{e(c["company"])}”.</p>
+<p class="note">You cancelled {name} on {day(sub["confirmed_at"])}. This might be {name} under another name, and Tollbane can’t tell by itself.{f" {e(tip)}" if tip else ""}</p>
+<div class="wrapf g12">{ask(f"Yes, it’s {name}", "yes", "")}{ask("No, something else", "no", "white")}</div></section>'''
 
 
 def dispute(sub, late, letter, token):

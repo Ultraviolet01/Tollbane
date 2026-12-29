@@ -8,14 +8,14 @@ import time
 from datetime import date, datetime, timedelta
 from html import escape as e, unescape
 
-from . import asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, sight, spots, steps, voice
+from . import after, asks, billing, checker, evidence, leaks, lock, ownphone, phone, reader, sight, spots, steps, voice
 from .ai import AIError
 from .leaks import money
 from .scanner import Scanner
 from .services import ServiceError
 
 MARKS = {"cancelled": "✅", "needs": "🙋", "not_proven": "⚠️", "error": "⚠️", "blocked": "⚠️", "failed": "⚠️", "unknown": "⚠️"}
-ICONS = {"after_cancel": "🚨", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
+ICONS = {"after_cancel": "🚨", "maybe_late": "❓", "price_rise": "📈", "trial": "🎁", "duplicate": "👯", "still_using": "💤"}
 SPOTS = {"trial": "🎁", "renewal": "🗓", "price_up": "📈", "plan": "📦", "failed": "💳"}
 HELP = ("<b>What I can do</b>\n"
         "📄 Send me a bank statement (CSV or PDF) and I'll look for leaks.\n\n"
@@ -131,7 +131,7 @@ class Bot:
         """Reads a statement and looks for leaks. Used by the chat and the website."""
         st = reader.read_statement(name, data, self.cfg.currency, self.cfg.date_order, self.services.ai)
         reader.save(self.store, st)
-        found = leaks.scan(self.store)
+        found = after.scan(self.store)
         self.store.run("UPDATE reminders SET done=1 WHERE kind='statement' AND due<=?", st.end)
         return st, found
 
@@ -155,7 +155,7 @@ class Bot:
         self._report(found)
         for sub in self.store.all("SELECT * FROM subscriptions WHERE status='cancelled'"):
             if not any(f["sub_id"] == sub["id"] for f in found):
-                self.say(f"👀 <b>{e(sub['company'])}</b>: {e(leaks.watch_state(self.store, sub))}.")
+                self.say(f"👀 <b>{e(sub['company'])}</b>: {e(after.state(self.store, sub)["text"])}.")
 
     def _report(self, found):
         if not found:
@@ -166,8 +166,13 @@ class Bot:
         yearly = leaks.total([s for s in map(self.store.sub, groups) if s["status"] != "cancelled"], self.cfg.currency)
         if yearly:
             self.say(f"💸 <b>{len(groups)} to look at</b>, worth about {yearly} a year.")
+        for f in [f for f in found if f["kind"] == "maybe_late"][:5]:
+            self._maybe(self.store.sub(f["sub_id"]), self.store.one("SELECT * FROM charges WHERE id=?", f["charge"]))
         order = list(ICONS)
         for sub_id, items in groups.items():
+            items = [f for f in items if f["kind"] != "maybe_late"]
+            if not items:
+                continue
             sub = self.store.sub(sub_id)
             items.sort(key=lambda f: order.index(f["kind"]))
             text = f"<b>{e(sub['company'])}</b>{f' · {e(self.on(sub))}' if self.on(sub) else ''}\n" + "\n".join(f"{ICONS[f['kind']]} It {e(f['text'])}" for f in items)
@@ -175,6 +180,29 @@ class Bot:
                 self.say(text, [[b("📁 Prepare a dispute", f"dispute:{sub_id}")], [b("It's fine", f"keep:{sub_id}")]])
             else:
                 self.say(text, [[b("✂️ Cancel it", f"cancel:{sub_id}"), b("👍 Keep", f"keep:{sub_id}")], [b("🤔 Not sure", f"unsure:{sub_id}")]])
+
+    def _maybe(self, sub, c):
+        """A charge that might be from something they cancelled. Only they can tell."""
+        by = after.taker(c)
+        self.say(f"❓ <b>Is this {e(sub['company'])}?</b>\nYou cancelled it on {sub['confirmed_at'][:10]}, but {money(c['cents'], c['currency'])} was taken on {c['date']}. "
+                 f"It says “{e(c['company'])}”.{' ' + after.LOOK_UP[by] if by else ''}",
+                 [[b("Yes, that's them", f"theirs:{sub['id']}:{c['id']}:yes"), b("No, something else", f"theirs:{sub['id']}:{c['id']}:no")]])
+
+    def theirs(self, sub, charge, yes):
+        """Their answer. Returns what is new, or None if there is no such question."""
+        c = after.question(self.store, sub, charge)
+        if not c:
+            return None
+        after.answer(self.store, sub, c, yes)
+        return after.scan(self.store)
+
+    def _theirs(self, sub, charge="", word=""):
+        found = self.theirs(sub, int(charge), word == "yes") if charge.isdigit() and word in ("yes", "no") else None
+        if found is None:
+            return self.say("You already answered that one.")
+        if found:
+            return self._report(found)
+        self.say(f"👍 Noted. <b>{e(sub['company'])}</b>: {e(after.state(self.store, self.store.sub(sub['id']))['text'])}.")
 
     # voice --------------------------------------------------------------------
 
@@ -264,7 +292,7 @@ class Bot:
         sub = self.store.sub(number)
         action = {"cancel": self._cancel, "keep": self._keep, "unsure": self._unsure, "route": self._route,
                   "self": self._by_hand, "follow": self._follow, "dispute": self._dispute, "photo": self._photo_answer,
-                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer, "number": self._number, "ring": self._ring, "rang": self._rang}.get(kind)
+                  "paste": self._paste, "other": self._other, "direct": self._direct, "answer": self._answer, "number": self._number, "theirs": self._theirs, "ring": self._ring, "rang": self._rang}.get(kind)
         if sub and action:
             action(sub, *args[1:])
 
@@ -285,9 +313,10 @@ class Bot:
         self.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(?,?,?,?)", sub["id"], "decide", due,
                        f"Did you use {sub['company']} this week?")
         self.store.log("choice", "not sure", sub["company"], sub["id"])
+        return due
 
     def _unsure(self, sub):
-        self.unsure(sub)
+        due = self.unsure(sub)
         self.say(f"No problem. I'll ask about <b>{e(sub['company'])}</b> again on {due}.")
 
     def _cancel(self, sub):
@@ -819,7 +848,7 @@ class Bot:
     def _row(self, s, seen):
         """One subscription, with its trial or notice if it has one."""
         state = {"active": "active", "keep": "keeping", "unsure": "not sure yet", "waiting": "waiting for the company"}.get(s["status"]) or evidence.outcome(self.store, s)
-        watch = leaks.watch_state(self.store, s)
+        watch = (after.state(self.store, s) or {}).get("text")
         note = "" if s["status"] == "cancelled" else next((self.spot_line(x) for x in seen if x["company_key"] == leaks.brand(s["company_key"])), "").replace(" Price not shown.", "")
         return (f"<b>{s['id']}. {e(s['company'])}</b>  {leaks.price(s)}{f' · {e(self.on(s))}' if self.on(s) else ''}\n    {e(state)}" + (f". {e(watch)}" if watch else "")
                 + (f"\n    {e(note)}" if note else ""))
@@ -955,7 +984,7 @@ class Bot:
         path, name, ref = f"/sub/{sub['id']}", e(sub["company"]), f"\nReference: <code>{e(verdict.reference)}</code>" if verdict.reference else ""
         if verdict.status == checker.CANCELLED:
             by = "Proven" if sub["confirmed_by"] == "company" else "Confirmed by you, not checked by me"
-            return self.alert(f"{sub['company']}: cancelled", f"🎉 <b>{name}: Cancelled</b>\n{self.tag}{by}. {e(verdict.reason)}{ref}\n\nI'll watch for new charges. {e(leaks.watch_state(self.store, sub))}.", path=path)
+            return self.alert(f"{sub['company']}: cancelled", f"🎉 <b>{name}: Cancelled</b>\n{self.tag}{by}. {e(verdict.reason)}{ref}\n\nI'll watch for new charges. {e(after.state(self.store, sub)["text"])}.", path=path)
         if verdict.status == checker.PENDING:
             return self.say(f"⏳ <b>{name}: Waiting</b>\n{e(verdict.reason)}", [[b("Paste their reply", f"paste:{sub['id']}")]])
         self.alert(f"{sub['company']}: not proven yet", f"⚠️ <b>{name}: Not proven</b>\n{self.tag}{e(verdict.reason)}{ref}\n\nI won't call this cancelled.",

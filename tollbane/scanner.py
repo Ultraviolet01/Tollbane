@@ -4,7 +4,7 @@ import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 
-from . import billing, leaks, spots
+from . import after, billing, leaks, spots
 from .ai import AIError, asked
 from .db import iso
 from .logos import key_of
@@ -116,7 +116,7 @@ class Scanner:
         if trouble and len(trouble) == len(looked):
             raise trouble[0]
         self._put(done_at=self.store.now())               # so a subscription with only old receipts counts as over
-        found = leaks.scan(self.store)
+        found = after.scan(self.store)
         subs = len({f["sub_id"] for f in found})
         self._put(state="done", read=self.total, found=subs, note=" ".join(notes), boxes=sorted(looked))
         self.store.log("Gmail scanned", "ok", f"{self.total} emails checked, {new} charges and {len(self.spotted - {None})} trials or plans found. Only company, price and date are kept."

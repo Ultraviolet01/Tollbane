@@ -177,6 +177,32 @@ Only this one counted: a clear yes, with a reference, from the address the reque
 - The first reply was noticed late. While the server slept, Tollbane's Gmail pass ran out, and it went on using the old one. It now gets a new pass by itself, and `tests/test_alerts.py` repeats that failure.
 - The server was asleep again when the second reply came, and was woken by hand. The GitHub timer that should wake it had not run for hours. Tollbane now stays awake for 15 minutes after each email, and a better timer, which was then checked and woke it every 5 minutes, is described in step 8 of "Run it on a Sprite".
 
+## A real trial it found
+
+This one was not made up. On 28 December 2026 Tollbane scanned a real Gmail and found a free trial of an app called Lucie. It was due to become ₦149,900 a year on 24 December.
+
+| Time (UTC) | What happened |
+| --- | --- |
+| 28 December, 05:40 | The first scan ended: 201 emails checked. It found the Lucie trial, its price, its end date, and that Apple takes the payment |
+| 28 December, 09:36 | The person pressed **Cancel it** |
+| 29 December, 09:40 | Sent a reminder: "You chose to cancel Lucie, but it isn't done yet" |
+| 29 December, 22:52 | The person took the Apple route. Only Apple can stop this one, so Tollbane sends no email |
+| 29 December, 23:00 | They added this screenshot from Apple |
+| 29 December, 23:11 | Tollbane read "Your subscription ended on 24 December" in it, the person confirmed it, and the evidence file was made |
+
+![Apple's page for Lucie: "You have cancelled your subscription. Your subscription ended on 24 December."](docs/lucie-apple.jpg)
+
+**What this proves:** Tollbane found a real trial and its real price, knew Apple had to stop it, kept asking until it was settled, and read the proof itself.
+
+**What it doesn't prove:** that Tollbane saved the ₦149,900. The subscription had already ended on 24 December, four days before Tollbane's first scan. It is marked "Confirmed by you", not "Proven", because the proof is a screenshot. Tollbane will ask for a bank statement on 2 January to check that no charge came.
+
+**Fingerprints (SHA-256)**, to show later that nothing was changed:
+
+- Screenshot, as it was added: `5bb97193a929d9c9bb3cb106e78e9c4364f514fb5582f3fbd979bf8c7fc6fa7b`. The picture above is a smaller, cut version of it.
+- Evidence file: `5b398c4c041e116ba43fb038b40afdb74c4a856eaa02a9b681a24ddd70232544`
+
+The evidence file itself is private, so it isn't linked here.
+
 ## Other checks we ran
 
 All on 27 and 28 December 2026.
@@ -227,7 +253,7 @@ On the live server, the night of 28 to 29 December 2026 passed with nobody using
 
 ## Tests
 
-There are 425 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
+There are 445 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
@@ -238,6 +264,7 @@ There are 425 automated tests. They need no accounts and contact nobody. GitHub 
 | Contacts come only from the company's own pages | `test_contact.py` |
 | A screenshot is seen only by you, and never counts as the company's word | `test_picture.py` |
 | Tollbane reads the words in a screenshot itself, then still asks you | `test_sight.py`, `test_picture.py` |
+| A charge under another name, like "Apple", is asked about after you cancel, never passed over | `test_after.py` |
 | What a company asks for reaches you, and you answer it | `test_asks.py`, `test_number.py` |
 | People never see each other's data | `test_safety.py`, `test_web.py`, `test_asks.py` |
 | Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |
