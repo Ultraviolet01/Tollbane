@@ -6,6 +6,7 @@ the key is on, and until the answer is "paid" Gemini only gets to look up compan
 import ipaddress
 import json
 import re
+import secrets
 import socket
 import time
 import urllib.error
@@ -139,12 +140,13 @@ class Patient(Asker):
 
 class Okey(Chat):
     """OkeyMeta's Julian. It doesn't hold itself to a schema, so the schema goes in the request and the answer is checked.
-    Its server gives up on long requests, so it gets short ones, a few at a time."""
+    Its server gives up on long requests, so it gets short ones, a few at a time.
+    It can bring up earlier requests from the same user, so to it every request comes from somebody new."""
     name, at_once = "OkeyMeta", 3
 
     def _body(self, system, schema, effort):
         return (f"{system}\n\nAnswer with one JSON object that follows this JSON schema exactly, with every required field and nothing else:\n{json.dumps(schema)}",
-                {"response_format": {"type": "json_object"}})
+                {"response_format": {"type": "json_object"}, "user": secrets.token_hex(16)})
 
 
 class Groq(Chat):

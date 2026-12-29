@@ -193,6 +193,7 @@ All on 27 and 28 December 2026.
 **Mistakes the checks found, now fixed**
 
 - A stranger's post on a company's own forum was offered as its cancel page. Forums are now ignored, because scammers leave fake support numbers there.
+- An AI service could bring up something from an earlier, separate request. Tollbane now gives every request its own random user name, so nothing ties two of them together. Before this, plain code already threw away any company or price that wasn't in the email being read.
 - The yearly total left out charges in a second currency.
 - A sentence that a mail program cut over two lines, like "has been / cancelled", could be missed.
 
@@ -224,7 +225,7 @@ On the live server, the night of 28 to 29 December 2026 passed with nobody using
 
 ## Tests
 
-There are 381 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
+There are 382 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 

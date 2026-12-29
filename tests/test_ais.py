@@ -124,6 +124,14 @@ def test_okeymeta_gets_short_requests_and_keeps_the_order(web):
     assert [r["email"] for r in got] == [1, 3, 5] and all(len(b["messages"][1]["content"]) < 10_500 for _, b in web.seen)
 
 
+def test_okeymeta_cannot_tie_one_request_to_another(web):
+    web.plans["/okey"] = [(200, chat({"receipts": [RECEIPT]}))]
+    t = turns(web, "okeymeta")
+    t.read_receipts([{**MAIL, "text": "x" * 4000}] * 6), t.read_receipts([MAIL])
+    users = [b["user"] for _, b in web.seen]
+    assert len(users) == len(set(users)) == 4 and all(len(u) == 32 for u in users)
+
+
 def test_pages_are_only_opened_on_the_companys_own_public_site(monkeypatch):
     def no(*_, **__):
         raise AssertionError("opened")
