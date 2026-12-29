@@ -101,6 +101,7 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.execute("PRAGMA synchronous=FULL")
+        self.conn.execute("PRAGMA secure_delete=ON")      # what is deleted is overwritten, not only forgotten
         self.conn.executescript(SCHEMA)
         for table, column, kind in (("companies", "cancel_url", "TEXT"), ("charges", "source", "TEXT NOT NULL DEFAULT 'statement'"),
                                     ("charges", "period", "INTEGER NOT NULL DEFAULT 0")):       # made by an older version
@@ -170,6 +171,12 @@ class Store:
                 return False
             prev = r["hash"]
         return True
+
+    def scrub(self):
+        """Leaves no trace of old versions of anything in the file."""
+        with self.lock:
+            self.conn.execute("VACUUM")
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def erase(self):
         """The owner's right to delete everything, history included."""

@@ -9,10 +9,13 @@ import pytest
 
 import tollbane
 from test_alerts import FIT, approve, asked as fit_asked, later
-from test_gmail import BEN, Browser, build, finish_scan, google, me, sign_in, with_google  # noqa: F401
+from test_gmail import BEN, OWNER, Browser, Telegram, build, finish_scan, google, me, sign_in, with_google  # noqa: F401
 from tollbane import ais, lock, reader, web
 from tollbane.ai import AIError, Asker
 from tollbane.app import where
+from tollbane.config import Config
+from tollbane.house import House
+from tollbane.services import ServiceError
 
 CODE = Path(tollbane.__file__).parent
 CARD, SECRET, LINK = "4111 1111 1111 1111", "884213", "https://fitgym.com/reset?token=opensesame"
@@ -134,6 +137,16 @@ def test_nothing_private_reaches_an_ai_service(house, clock, google):  # noqa: F
     assert "Read by First and Second." in done                                # the one that was down has seen it too
 
 
+def test_my_own_name_is_hidden_but_not_the_companys(house, clock, google):  # noqa: F811
+    spy = Spy(answer=empty)
+    house.ai = ais.Turns([spy], [])
+    google.arrive("Obi Fitness <billing@obifitness.com>", "Your receipt, Ada", "Hi Ada Obi, Obi Fitness charged you $40.00 monthly")
+    with_google(house)
+    finish_scan(house, me(house))
+    assert "Ada" not in spy.got[0] and "[name]" in spy.got[0] and "Obi Fitness charged you $40.00" in spy.got[0]
+    assert reader.hide_names("Ada, your Canada Grace plan", ["Ada", "Grace"], "Grace Gym") == "[name], your Canada Grace plan"
+
+
 def test_company_replies_are_hidden_too():
     spy = Spy(answer=empty)
     turns = ais.Turns([spy], [])
@@ -157,6 +170,41 @@ def test_the_server_log_never_quotes_an_email(house, clock, google, capfd):  # n
     assert "worker crashed: ValueError at" in out and "test_safety.py" in out and "4111" not in out and "ada.obi" not in out
     assert "4111" not in json.dumps([tuple(r) for r in app.store.all("SELECT * FROM activity")])
     assert where(ValueError("secret")) == "ValueError at "
+
+
+def on_disk(house):
+    return b"".join(p.read_bytes() for p in house.base.rglob("*") if p.is_file())
+
+
+def test_googles_keys_are_never_readable_in_a_file(house, two, google):  # noqa: F811
+    ada, ben, app = two
+    assert b"ref-ada" not in on_disk(house) and b"ref-ben" not in on_disk(house)
+    assert [k["refresh"] for k in app.bot.services.gmail.saved] == ["ref-ada@gmail.com"]           # and they still work
+    assert "ref-" not in ada.get("/export").text and "locked:" not in ada.text
+    house.set_google("1-a.apps.googleusercontent.com", "GOC-verysecret", "https://t.example")
+    assert b"verysecret" not in on_disk(house) and house.google.cfg.google_client_secret == "GOC-verysecret"
+
+
+def test_keys_saved_before_they_were_locked_are_locked_without_a_trace(house, two, clock):
+    app = two[2]
+    app.store.put("gmails", [{"email": "ada@gmail.com", "refresh": "ref-ada@gmail.com"}])
+    app.store.run("PRAGMA wal_checkpoint(TRUNCATE)")
+    (house.base / "google.json").write_text(json.dumps({"google_client_id": "1-a.apps", "google_client_secret": "GOC-verysecret", "site_url": "https://t.example"}))
+    assert b"ref-ada" in on_disk(house)
+    again = House(Config(data_dir=house.base, mode="live", guests="live", owner_id=OWNER, signups="open"), Telegram(quiet=True), clock)
+    gmail = again.app(me(house).cfg.owner_id).bot.services.gmail
+    assert again.cfg.google_client_secret == "GOC-verysecret" and gmail.saved[0]["refresh"] == "ref-ada@gmail.com"
+    assert b"ref-ada" not in on_disk(house) and b"verysecret" not in on_disk(house)
+
+
+def test_a_key_moved_to_somebody_else_does_not_open(two, house):
+    app, his = two[2], me(house, "ben@gmail.com")
+    stolen = app.store.get("gmails")[0]["refresh"]
+    his.store.put("gmails", [{"email": "ben@gmail.com", "refresh": stolen}])
+    assert his.bot.services.gmail.saved == [] and his.bot.services.gmail.addresses == ["ben@gmail.com"]
+    his.bot.services.gmail.boxes[0].until = 0                                 # the short pass in memory has run out
+    with pytest.raises(ServiceError):
+        his.bot.services.gmail.boxes[0].search("x", 1)
 
 
 def test_only_the_program_itself_may_open_the_files(house, two):
@@ -221,6 +269,29 @@ def test_after_nine_days_asleep_one_wake_catches_up(house, clock, google):  # no
     to_them = [m for m in google.sent if m["To"] == "help@fitgym.com"]
     later(house, clock, app, days=1)
     assert len(to_them) == 1 == len([m for m in google.sent if m["To"] == "help@fitgym.com"])
+
+
+def test_the_owner_hears_once_when_the_timer_stops(house, clock):
+    said = lambda: len([m for m in house.telegram.sent if "timer has stopped" in m["text"]])
+    house.tick()
+    clock.forward(days=2)
+    house.tick()
+    assert not said()                                                         # there never was a timer
+    house.woken()
+    for hours in (1, 1):
+        clock.forward(hours=hours)
+        house.tick()
+    clock.forward(days=1)
+    house.tick()                                                              # we only just woke up ourselves
+    assert not said()
+    for _ in range(3):
+        clock.forward(minutes=21)
+        house.tick()
+    assert said() == 1 and house.telegram.to == OWNER and "https://t.example/wake every 5 minutes" in house.telegram.sent[-1]["text"]
+    house.woken()
+    clock.forward(hours=4)
+    house.tick(), clock.forward(minutes=21), house.tick()
+    assert said() == 2
 
 
 # leaving ---------------------------------------------------------------------------------------------

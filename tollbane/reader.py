@@ -55,6 +55,12 @@ def hide(text):
     return re.sub(CODE, r"\1****", mask(text), flags=re.I)
 
 
+def hide_names(text, names, company=""):
+    """Hides the person's own names, except a word that is also in the company's name."""
+    names = {n for n in names if len(n) > 2 and n.isalpha() and n.lower() not in company.lower()}
+    return re.sub(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", "[name]", text, flags=re.I) if names else text
+
+
 def parse_amount(text):
     """Returns (cents, direction) where direction is -1, +1 or 0 when there is no sign."""
     t = text.strip().upper().replace("−", "-")

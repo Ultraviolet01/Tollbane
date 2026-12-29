@@ -1155,8 +1155,8 @@ def test_an_account_with_one_gmail_moves_over(tmp_path, clock, google):
     s = Store(tmp_path / "old.db", clock)
     s.put("gmail", {"email": "ada@gmail.com", "refresh": "ref-ada@gmail.com"})
     s.run("INSERT INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES('2026-12-01','netflix','Netflix','x',1599,'USD','f','gmail',30)")
-    boxes = Mailboxes(Config(), s)
-    assert boxes.address == "ada@gmail.com" and s.get("gmail") is None and Mailboxes(Config(), s).addresses == ["ada@gmail.com"]
+    boxes = Mailboxes(Config(data_dir=tmp_path), s)
+    assert boxes.address == "ada@gmail.com" and s.get("gmail") is None and Mailboxes(Config(data_dir=tmp_path), s).addresses == ["ada@gmail.com"]
     from tollbane import billing
     assert billing.box(s, {"company_key": "netflix"}) == "ada@gmail.com" and billing.owner_key(s, "netflix", ADA2, clock().date()) == "netflix#ada2@gmail.com"
 

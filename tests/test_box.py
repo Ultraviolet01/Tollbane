@@ -1,6 +1,7 @@
 """Box: proof, what is learned about companies, and locked backups that really come back."""
 import json
 import re
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -13,6 +14,7 @@ from tollbane.config import Config
 from tollbane.demo import SAMPLE
 from tollbane.house import House
 from tollbane.services import Box, ServiceError
+from tollbane.vault import Vault
 
 
 @pytest.fixture
@@ -154,6 +156,17 @@ def test_erasing_overwrites_the_copy(house, box):
     care(house)
     assert all(v.startswith(b"Erased") for v in box.named(name)["versions"][-2:])
     assert backup.restore(Box(box.url), house.base.parent / "after", house.recovery_code()) == 1
+
+
+def test_googles_keys_still_open_on_a_new_server(house, box):
+    sign_in(house, ADA)
+    house.app(ADA).store.put("gmails", [{"email": "ada@gmail.com", "refresh": Vault(house.base).close("ada@gmail.com", "ref-ada")}])
+    care(house)
+    after = house.base.parent / "after"
+    backup.restore(Box(box.url), after, house.recovery_code())
+    kept = next(json.loads(r[0])[0]["refresh"] for db in after.rglob("tollbane.db") if (r := sqlite3.connect(db).execute("SELECT value FROM state WHERE key='gmails'").fetchone()))
+    (after / "stranger").mkdir()                                              # another server, with another key
+    assert "ref-ada" not in kept and Vault(after).open("ada@gmail.com", kept) == "ref-ada" and Vault(after / "stranger").open("ada@gmail.com", kept) == ""
 
 
 def test_only_the_owner_sees_the_code(house):

@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from dataclasses import replace
+from datetime import timedelta
 from html import escape
 
 from .accounts import Accounts
@@ -19,14 +20,19 @@ from .gmail import Google, Mailboxes
 from .leaks import brand
 from .logos import Logos
 from .memory import Memory
+from .reader import hide_names
 from .services import Mailroom, ServiceError
+from .vault import Vault, locked
+
+TIMER_HOURS, TIMER_GRACE = timedelta(hours=3), timedelta(minutes=20)
 
 
 class Allowance:
-    """The AIs for guests, with a daily limit. Out of allowance looks like AI being unavailable."""
+    """The AIs for one person. Guests have a daily limit: out of allowance looks like AI being unavailable.
+    The person's own name is hidden here, because only here is it known whose email it is."""
 
-    def __init__(self, ai, may):
-        self.ai, self.may = ai, may
+    def __init__(self, ai, may, names=lambda: ()):
+        self.ai, self.may, self.names = ai, may, names
 
     def _use(self):
         if not self.may():
@@ -42,14 +48,15 @@ class Allowance:
 
     def read_receipts(self, emails):
         self._use()
-        return self.ai.read_receipts(emails)
+        names = self.names()
+        return self.ai.read_receipts([{**m, "subject": hide_names(m["subject"], names, m["from"]), "text": hide_names(m["text"], names, m["from"])} for m in emails])
 
     def wants(self, text):
         self._use()
-        return self.ai.wants(text)
+        return self.ai.wants(hide_names(text, self.names()))
 
     def agrees_cancelled(self, text):
-        return self.ai.agrees_cancelled(text) if self.may() else None
+        return self.ai.agrees_cancelled(hide_names(text, self.names())) if self.may() else None
 
 
 class House:
@@ -60,12 +67,18 @@ class House:
         self.base.chmod(0o700)
         self.accounts = Accounts(self.base / "site.db", clock)
         self.google_file = self.base / "google.json"      # codes the owner pasted on /setup, if they are not in .env
+        self.vault, cfg = Vault(self.base), replace(cfg, key_dir=self.base)
         if not cfg.google_client_id and self.google_file.exists():
-            cfg = replace(cfg, **json.loads(self.google_file.read_text()))
+            kept = json.loads(self.google_file.read_text())
+            if not locked(kept["google_client_secret"]):  # saved before it was locked
+                self._keep_google(kept)
+            cfg = replace(cfg, **{**kept, "google_client_secret": self.vault.open("client", kept["google_client_secret"])})
         self.google = Google(cfg)
         self.owner = Tollbane(replace(cfg, chat_id=self._chat(cfg.owner_id)), telegram, clock, home=self)
         self.cfg, self.telegram, self.ai = self.owner.cfg, self.owner.telegram, self.owner.bot.services.ai
         self.google.cfg = self.cfg
+        if self.ai:
+            self.owner.bot.services.ai = Allowance(self.ai, lambda: True, self._names(self.owner, cfg.owner_id))
         self.guests_practice = self.owner.cfg.practice or cfg.guests != "live"
         self.mail = Mailroom(cfg.agentmail_url, cfg.agentmail_inbox) if not self.owner.cfg.practice and cfg.agentmail_url and cfg.agentmail_inbox else None
         if self.mail:
@@ -80,6 +93,13 @@ class House:
         self.held = threading.Event()
 
     # people -------------------------------------------------------------------
+
+    def _names(self, app, person_id):
+        """What this person is called, as far as Tollbane knows."""
+        def names():
+            row, own = self.accounts.person(person_id), app.store.get("profile") or {}
+            return f'{row["name"] if row else ""} {own.get("name", "")}'.split()
+        return names
 
     def _chat(self, person_id):
         """The Telegram chat this person uses, or 0."""
@@ -97,7 +117,7 @@ class House:
                 if self.mail and not self.guests_practice:
                     app.bot.services.mail = self.mail     # only to read replies: may_send is off
                 if self.ai:
-                    app.bot.services.ai = Allowance(self.ai, lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai))
+                    app.bot.services.ai = Allowance(self.ai, lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai), self._names(app, person_id))
                 app.bot.may_listen = lambda: self.accounts.use_ai(person_id, self.cfg.guest_ai, self.cfg.guests_ai)
                 app.bot.forget = lambda: self.forget(person_id)
                 self._share(app, person_id)
@@ -202,11 +222,14 @@ class House:
             self._username = self.telegram.api("getMe")["username"]
         return self._username
 
+    def _keep_google(self, new):
+        with os.fdopen(os.open(self.google_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({**new, "google_client_secret": self.vault.close("client", new["google_client_secret"])}, f)
+
     def set_google(self, client_id, secret, site):
         """Saves the codes for Google sign-in and Gmail, and switches both on."""
         new = {"google_client_id": client_id, "google_client_secret": secret, "site_url": site}
-        with os.fdopen(os.open(self.google_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(new, f)
+        self._keep_google(new)
         for cfg in [self.cfg, *(a.cfg for a in self.apps.values())]:
             for name, value in new.items():
                 setattr(cfg, name, value)
@@ -298,6 +321,26 @@ class House:
     def tick(self):
         for app in list(self.apps.values()):
             app.tick()
+        self._timer()
+
+    def woken(self):
+        """The timer called. See the README, "Run it on a Sprite"."""
+        self.accounts.note("woken", iso(self.accounts.clock()))
+        if self.accounts.note("timer quiet"):
+            self.accounts.note("timer quiet", "")
+
+    def _timer(self):
+        """If the timer stops, replies are noticed late, and nobody would know. So the owner is told, once."""
+        now, last, quiet = self.accounts.clock(), self.accounts.note("woken"), self.accounts.note("timer quiet")
+        if not last or quiet == "told" or last > iso(now - TIMER_HOURS):
+            return
+        if not quiet:                                     # maybe we only just started, so it gets some time first
+            self.accounts.note("timer quiet", iso(now))
+        elif quiet <= iso(now - TIMER_GRACE):
+            self.accounts.note("timer quiet", "told")
+            self.owner.bot.alert("Tollbane's timer has stopped", "⏰ <b>My wake-up timer has stopped.</b>\nNothing is lost, but I may notice replies late.\n\n"
+                                 "<b>What to do</b>\n1. Open cron-job.org, or whichever timer you use, and sign in.\n2. Find the job for this website. If it's switched off, switch it on.\n"
+                                 f"3. Check that it opens {escape(self.cfg.site_url.rstrip('/'))}/wake every 5 minutes.\n\nI'll notice by myself when it works again.", path="/settings")
 
     def mail_arrived(self):
         """AgentMail says there is a new message. We don't take its word for what it says: we go and look."""

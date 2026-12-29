@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode
 
 from .billing import owner_key, verified
 from .services import ServiceError, call, plain
+from .vault import Vault, locked
 
 READ = "https://www.googleapis.com/auth/gmail.readonly"
 SEND = "https://www.googleapis.com/auth/gmail.send"
@@ -75,7 +76,7 @@ class Mailboxes:
 
     def __init__(self, cfg, store):
         self.google, self.cfg, self.store = Google(cfg), cfg, store
-        self.lock, self.open = threading.RLock(), {}
+        self.lock, self.open, self.vault = threading.RLock(), {}, Vault(cfg.key_dir or cfg.data_dir)
         kept = store.get("gmail")
         if kept is not None:                              # saved when there could only be one
             with store.tx():
@@ -85,13 +86,24 @@ class Mailboxes:
                     for r in store.all("SELECT company_key FROM charges WHERE source='gmail' UNION SELECT company_key FROM spotted"):
                         owner_key(store, r["company_key"], kept["email"], store.clock().date())
 
+        if any(not locked(k["refresh"]) for k in self._kept):       # saved before they were locked
+            self.store.put("gmails", [{**k, "refresh": self.vault.close(k["email"], self.vault.open(k["email"], k["refresh"]))} for k in self._kept])
+            self.store.scrub()
+
     @property
-    def saved(self):
+    def _kept(self):
+        """As they are in the database: the address, and Google's key in its lock."""
         return self.store.get("gmails") or []
 
     @property
+    def saved(self):
+        """With the keys opened. One that doesn't open is left out, so that Gmail has to be connected again."""
+        opened = [{**k, "refresh": self.vault.open(k["email"], k["refresh"])} for k in self._kept]
+        return [k for k in opened if k["refresh"]]
+
+    @property
     def addresses(self):
-        return [k["email"] for k in self.saved]
+        return [k["email"] for k in self._kept]
 
     @property
     def address(self):
@@ -105,8 +117,8 @@ class Mailboxes:
 
     def connect(self, email, refresh):
         with self.lock:
-            new = {"email": email, "refresh": refresh}
-            old = self.saved
+            new = {"email": email, "refresh": self.vault.close(email, refresh)}
+            old = self._kept
             self.store.put("gmails", [new if k["email"] == email else k for k in old] if email in self.addresses else [*old, new])
             self.open.pop(email, None)
         self.store.log("Gmail connected", "ok", email)
@@ -114,15 +126,16 @@ class Mailboxes:
     def lost(self, email):
         """Google no longer accepts this one."""
         with self.lock:
-            self.store.put("gmails", [k for k in self.saved if k["email"] != email])
+            self.store.put("gmails", [k for k in self._kept if k["email"] != email])
             self.open.pop(email, None)
 
     def disconnect(self, email=None, tell_google=True):
         """One of them, or all."""
-        for kept in [k for k in self.saved if email in (None, k["email"])]:
+        keys = {k["email"]: k["refresh"] for k in self.saved}
+        for kept in [k for k in self._kept if email in (None, k["email"])]:
             self.lost(kept["email"])
-            if tell_google:
-                self.google.revoke(kept["refresh"])
+            if tell_google and kept["email"] in keys:
+                self.google.revoke(keys[kept["email"]])
             self.store.log("Gmail disconnected", "ok", kept["email"])
 
     def send(self, payload):

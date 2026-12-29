@@ -53,6 +53,7 @@ class Config:
     # The website. "closed" means only the owner can sign in; "open" lets anyone with Telegram join.
     signups: str = field(default_factory=lambda: _env("TOLLBANE_SIGNUPS", "closed"))
     max_people: int = 50
+    key_dir: Path | None = None    # where backup.key is, when there is a website. Set by house.py
     max_gmails: int = field(default_factory=lambda: int(_env("TOLLBANE_GMAILS", "3") or 3))     # each one counts towards Google's limit of 100
     guest_ai: int = 120            # times a guest can use AI in a day
     guests_ai: int = 600           # times all guests together can

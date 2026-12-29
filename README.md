@@ -129,7 +129,7 @@ To run on your own computer instead: set the same values and use `python -m toll
 - It can't tell that you forgot a subscription. It asks "Are you still using it?"
 - It doesn't automate websites or app stores. It guides you and keeps your screenshot, labelled "Confirmed by you".
 - It only knows about payments that sent a receipt to Gmail, or that are on a statement you sent.
-- To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available, with card and account numbers, codes, links and the name part of email addresses hidden. Your name, if the email says it, is not hidden. Tollbane can't delete what a service received: how long it is kept is up to that service. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
+- To find subscriptions, the text of receipts is sent to an AI: Gemini, OkeyMeta or Groq, whichever is set up and available, with card and account numbers, codes, links and the name part of email addresses hidden. Your own name is hidden too, when Tollbane knows it. Other people's names in an email are not. Tollbane can't delete what a service received: how long it is kept is up to that service. Gemini only gets it if your key is on a paid plan, because Google learns from free ones. Plain code then keeps only a price and company that are really in the email.
 - Many companies only accept email from your own address. That is why live mode uses yours.
 - Call recording laws differ by place. Tollbane says the call is recorded, but check the rules where you and the company are.
 - To look up how to cancel, the company's name is sent to Anthropic, which searches the web, or to one of the others if it is not available.
@@ -213,19 +213,21 @@ All on 27 and 28 December 2026.
 | Another website can't press your buttons | Every form is sent without a token, with a wrong one, and with somebody else's |
 | Only you can say yes, once | The right request and code with another person's ID, including the server owner's |
 | AI can't approve or send | The AI files are read to prove they have no way to reach the lock, the worker or a mailbox. An AI that lies about everything sends nothing and proves nothing |
-| Card numbers, codes, email names and links are hidden from every AI | Two AI services that write down all they get. The first one fails, so the second gets it too, and your history names both |
+| Card numbers, codes, links, your name and the name part of email addresses are hidden from every AI | Two AI services that write down all they get. The first one fails, so the second gets it too, and your history names both |
 | The server's log never quotes an email | A crash with a card number in its message |
 | Long silences are caught up | Nine days asleep: one wake finds the reply, renews the Gmail pass, runs the weekly scan and sends one message, not nine |
+| Google's keys can't be read from a file | Every file on the server is searched for them, also after an older database is upgraded. A key put in another person's place doesn't open |
+| A stopped timer is noticed | The owner is told once if nothing has woken the server for three hours |
 | Signing out ends it | A cookie copied before signing out, and "Sign out everywhere" for a lost phone |
 | Erasing leaves nothing | The person's files are searched for their data, and Google was told to cancel the permission |
 
 On the live server, the night of 28 to 29 December 2026 passed with nobody using it. It was woken by its timer, finished the daily backup at 00:15 UTC (Box had answered the first try with an error), and sent a reminder at 05:30.
 
-**What this doesn't prove:** the tests use a pretend Google and pretend companies. Google's permission keys are in a file only the server's own user can open, but are not encrypted there. Nobody outside the project has audited the code.
+**What this doesn't prove:** the tests use a pretend Google and pretend companies. Google's permission keys are encrypted, but the key that opens them is on the same server, so this protects copies of the files, not a server that was taken over. Nobody outside the project has audited the code.
 
 ## Tests
 
-There are 382 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
+There are 388 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
     .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
 
