@@ -202,10 +202,13 @@ def test_uncertain_send_is_never_repeated(ready):
 
 
 def test_crash_while_sending_asks_instead_of_repeating(ready):
-    mail = ready.worker.services.mail = Mail(KeyError("boom"))
+    class Killed(BaseException):
+        """The server went away in the middle, so nothing after it ran."""
+    mail = ready.worker.services.mail = Mail(Killed())
     cancel(ready)
     ready.press("Approve")
-    ready.later(seconds=20)
+    with pytest.raises(Killed):
+        ready.later(seconds=20)
     mail.error = None
     ready.worker.recover()
     ready.later(minutes=1)
@@ -262,10 +265,10 @@ def test_not_checked_is_not_all_clear(ready):
     assert "Not checked yet" in ready.last()
     ready.upload("i.csv", b"Date,Description,Amount\n2027-01-19,CAFE,-3.00\n")
     ready.type("/subs")
-    assert "doesn't show 2026-12-28" in ready.last()     # a statement that skips the day proves nothing
-    ready.upload("j.csv", b"Date,Description,Amount\n2026-12-29,CAFE,-3.00\n2027-01-20,CAFE,-3.00\n")
+    assert "may not cover 2026-12-28" in ready.last()     # a statement that skips the day proves nothing
+    ready.upload("j.csv", b"Date,Description,Amount\n2026-12-22,CAFE,-3.00\n2027-01-20,CAFE,-3.00\n")
     ready.type("/subs")
-    assert "No new charge in your statement up to 2027-01-20" in ready.last()
+    assert "No new charge from Fitgym in your statement up to 2027-01-20" in ready.last()
 
 
 def test_trial_guard_warns_before(me):

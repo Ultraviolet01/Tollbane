@@ -9,7 +9,6 @@ from datetime import date, timedelta
 from . import billing, leaks
 from .leaks import GRACE, brand, money
 
-GAP = 14                  # days: a statement starts at its first payment, not on the day it really begins
 CLOSE = 4                 # days: a receipt and the bank's line for the same payment
 LOOK_UP = {"apple": "Apple lists what each payment was for at reportaproblem.apple.com.",
            "google": "Google Play lists what each payment was for under Payments & subscriptions, then Budget & history.",
@@ -52,10 +51,11 @@ def _since(store, sub):
     return store.all("SELECT * FROM charges WHERE date>? OR date>=? ORDER BY date, id", left, due)
 
 
-def _explained(store, c):
-    """Another company's receipt for the same amount on nearly the same day."""
-    same = store.all("SELECT * FROM charges WHERE id!=? AND currency=? AND cents=? AND date BETWEEN ? AND ?", c["id"], c["currency"], c["cents"], _plus(c["date"], -CLOSE), _plus(c["date"], CLOSE))
-    return any(not taker(x) for x in same)
+def hint(store, c):
+    """Another company's receipt for the same amount on nearly the same day. It helps the person decide, and never decides for them."""
+    same = store.all("SELECT * FROM charges WHERE id!=? AND source='gmail' AND currency=? AND cents=? AND date BETWEEN ? AND ?", c["id"], c["currency"], c["cents"], _plus(c["date"], -CLOSE), _plus(c["date"], CLOSE))
+    other = next((x for x in same if not taker(x)), None) if taker(c) else None
+    return f"You also have a receipt from {other['company']} for the same amount on {other['date']}, so it may be that one." if other else ""
 
 
 def _sort(store, sub):
@@ -68,7 +68,7 @@ def _sort(store, sub):
             continue
         if _alike(sub, c):
             ask.append(c)
-        elif (by := taker(c)) and (not through or by == through) and not _explained(store, c):
+        elif (by := taker(c)) and (not through or by == through):
             if sub["cents"] and c["currency"] == sub["currency"]:
                 # A store may add tax. When nobody knows a store was involved, only the exact price is worth a question.
                 if abs(c["cents"] - sub["cents"]) <= (sub["cents"] // 10 if through else 0):
@@ -96,18 +96,19 @@ def answer(store, sub, c, yes):
     store.run("UPDATE charges SET company_key=?, company=?, period=? WHERE id=?", sub["company_key"], sub["company"], sub["period_days"], c["id"])
 
 
-def shown(store, day):
-    """The last day their statements reach without a hole, starting from `day`. Nothing if none of them shows that day."""
+def shown(store, day, sure=True):
+    """The last day their statements reach without a hole, starting from `day`. Nothing if none of them is known to show that day.
+    A statement counts from the dates printed in it, or else from its first line to its last. `sure` leaves out the ones that were hard to read."""
     until = None
-    for s in store.all("SELECT start, end FROM statements WHERE end>=? ORDER BY start", day):
-        if s["start"] > _plus(until or day, GAP):
+    for s in store.all("SELECT start, end FROM statements WHERE end>=? AND sure>=? ORDER BY start", day, int(sure)):
+        if s["start"] > (_plus(until, 1) if until else day):
             break
         until = max(until or "", s["end"])
     return until
 
 
 def state(store, sub):
-    """Has it stopped billing? {kind, text, until}, where kind is again, ask, clean, blind, mail or unknown."""
+    """Has it stopped billing? {kind, text, until}, where kind is again, ask, early, clean, blind, part, mail or unknown."""
     if not sub["confirmed_at"]:
         return None
     out = lambda kind, text, until="": {"kind": kind, "text": text, "until": until}
@@ -126,13 +127,15 @@ def state(store, sub):
     if until and until >= due:
         if blind:
             return out("blind", f"Not sure. Your statement has payments to {through}, and Tollbane can't tell if one was {sub['company']}")
-        what = f"{money(sub['cents'], sub['currency'])} charge from {through}" if through and sub["cents"] else "new charge"
+        what = f"{money(sub['cents'], sub['currency'])} charge from {through}" if through and sub["cents"] else f"new charge from {sub['company']}"
         return out("clean", f"No {what} in your statement up to {until}", until)
+    if (shown(store, sub["next_bill"], sure=False) or "") >= due:
+        return out("part", f"Not sure. Some lines or dates in your statement couldn't be read for certain, so look for {sub['company']} in it yourself, or send it as a CSV file")
     looked = ((store.get("scan") or {}).get("done_at") or "")[:10]
     if looked >= due and store.one("SELECT 1 FROM charges WHERE company_key=? AND source='gmail'", sub["company_key"]):
         return out("mail", f"No new receipt in your Gmail up to {looked}. A bank statement would confirm it")
     last = store.one("SELECT max(end) e FROM statements")["e"]
-    return out("unknown", "Not checked yet. " + (f"Your statement doesn't show {sub['next_bill']}, when it was due. Send one that does" if last and last >= due else f"Send a statement from after {due}"))
+    return out("unknown", "Not checked yet. " + (f"Your statement may not cover {sub['next_bill']}, when it was due. Send one with a payment on or before that day, or one that prints its dates" if last and last >= due else f"Send a statement from after {due}"))
 
 
 def scan(store):

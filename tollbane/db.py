@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS charges(
   source TEXT NOT NULL DEFAULT 'statement', period INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS statements(
-  id INTEGER PRIMARY KEY, start TEXT, end TEXT, rows INTEGER, skipped INTEGER, at TEXT);
+  id INTEGER PRIMARY KEY, start TEXT, end TEXT, rows INTEGER, skipped INTEGER, at TEXT, sure INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS subscriptions(
   id INTEGER PRIMARY KEY, company_key TEXT NOT NULL, company TEXT NOT NULL,
   cents INTEGER NOT NULL, currency TEXT NOT NULL, period_days INTEGER NOT NULL,
@@ -104,7 +104,7 @@ class Store:
         self.conn.execute("PRAGMA secure_delete=ON")      # what is deleted is overwritten, not only forgotten
         self.conn.executescript(SCHEMA)
         for table, column, kind in (("companies", "cancel_url", "TEXT"), ("charges", "source", "TEXT NOT NULL DEFAULT 'statement'"),
-                                    ("charges", "period", "INTEGER NOT NULL DEFAULT 0")):       # made by an older version
+                                    ("charges", "period", "INTEGER NOT NULL DEFAULT 0"), ("statements", "sure", "INTEGER NOT NULL DEFAULT 1")):       # made by an older version
             if not any(c["name"] == column for c in self.conn.execute(f"PRAGMA table_info({table})")):
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 

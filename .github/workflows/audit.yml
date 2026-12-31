@@ -1,0 +1,25 @@
+# Once a week, and when the list changes: is there a known security hole in anything Tollbane uses?
+# If there is, this run fails and GitHub emails the owner. It changes nothing by itself.
+name: Dependencies
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  push:
+    paths: ["requirements*", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install pip-audit
+      - run: pip-audit --disable-pip --require-hashes -r requirements.txt
+      - run: pip-audit --disable-pip --require-hashes -r requirements-dev.txt

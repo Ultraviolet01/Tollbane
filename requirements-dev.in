@@ -1,0 +1,3 @@
+# Only for the tests.
+-c requirements.txt
+pytest

@@ -37,6 +37,8 @@ class Statement:
     end: str
     skipped: int = 0
     notes: list = field(default_factory=list)
+    sure: bool = True                                     # every line was read, and every date only one way
+    last: str = ""                                        # the last day with something on it. `end` can be later, when the file says so
 
 
 DAY = r"(?<!\d)(?:20\d\d-\d\d?-\d\d?|\d\d?-\d\d?-20\d\d)(?!-?\d)"
@@ -138,7 +140,29 @@ def company_of(raw):
     return name, re.sub(r"[^a-z0-9+]", "", name.lower()) or "unknown"
 
 
-def _finish(found, skipped, notes):
+ONE_DAY = r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[ -][A-Za-z]{3,9}[ -,]{1,2}\d{2,4}|[A-Za-z]{3,9} \d{1,2},? \d{4})"
+PERIOD = [rf"\b(?:statement|transactions?|period|date range)\b[^\d\n]{{0,40}}?({ONE_DAY})\s*(?:to|until|through|and|-|–|—)\s*({ONE_DAY})",
+          rf"\b(?:start|from|opening) date\b[^\d\n]{{0,10}}?({ONE_DAY})[^\d]{{0,40}}?\b(?:end|to|closing) date\b[^\d\n]{{0,10}}?({ONE_DAY})"]
+NUMBERS = r"\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}"
+
+
+def period(text, order, settled, days):
+    """The first and last day the file says it covers, or None. It must fit every line in it, or it is about something else."""
+    for pattern in PERIOD:
+        for m in re.finditer(pattern, text, re.I):
+            try:
+                way, certain = date_order(m.groups(), order)
+            except StatementError:
+                continue
+            if any(re.match(NUMBERS, g) for g in m.groups()) and (way != order if settled else not certain):
+                continue
+            first, last = parse_date(m[1], way), parse_date(m[2], way)
+            if first and last and first <= min(days) and max(days) <= last and (last - first).days <= 400:
+                return first, last
+    return None
+
+
+def _finish(found, skipped, notes, days=(), said=None, sure=True):
     if not found:
         raise StatementError("I couldn't find any charges in that file.")
     seen, rows = Counter(), []
@@ -149,8 +173,9 @@ def _finish(found, skipped, notes):
         seen[base] += 1       # two identical charges on one day are both real
         digest = hashlib.sha256(f"{base}|{seen[base]}".encode()).hexdigest()
         rows.append(Row(day.isoformat(), raw, company, key, cents, currency, digest))
-    days = sorted(r.date for r in rows)
-    return Statement(rows, days[0], days[-1], skipped, notes)
+    days = sorted({*days, *(day for day, *_ in found)})
+    first, last = said or (days[0], days[-1])
+    return Statement(rows, first.isoformat(), last.isoformat(), skipped, notes, sure and not skipped, days[-1].isoformat())
 
 
 def _pick(header, *names):
@@ -186,14 +211,14 @@ def read_csv(data, currency, order):
     parsed, skipped = [], 0
     for r in body:
         if len(r) <= max(d, n, column):
-            skipped += 1
+            skipped += any(re.search(r"\d", c) for c in r)
             continue
         cell = r[column].strip()
         if debit is not None and not cell:
             continue                                   # a deposit
         day, value = parse_date(r[d], order), parse_amount(cell)
-        if not day or not value:
-            skipped += 1
+        if not day or not value:                       # a heading, a balance or a total has no date, or no amount
+            skipped += bool(re.search(r"\d", r[d]) and cell)
             continue
         code = r[money].strip().upper() if money is not None and len(r) > money else ""
         code = code or next((c for s, c in SYMBOLS.items() if s in cell), currency)
@@ -205,7 +230,10 @@ def read_csv(data, currency, order):
         if debit is None and (sign > 0 or (signed and sign == 0) or label in ("credit", "cr", "deposit")):
             continue                                   # money coming in
         found.append((day, raw, cents, code))
-    return _finish(found, skipped, _date_note(certain, order))
+    days = [p[0] for p in parsed]
+    before = "\n".join(" ".join(c.strip() for c in r) for r in table[:start])
+    said = period(before, order, certain and any(re.match(NUMBERS, r[d]) for r in body if len(r) > d), days) if days else None
+    return _finish(found, skipped, _date_note(certain, order), days, said, certain)
 
 
 def _date_note(certain, order):
@@ -246,6 +274,9 @@ def read_pdf(data, currency, order, ai=None):
     order, certain = date_order([m[1] for m in hits], order)
     found, skipped, balance, unsure = [], 0, None, False
     signed = any(parse_amount(m[3])[1] < 0 for m in hits)
+    # A line that begins like a payment but doesn't end like one, for example because it was broken in two.
+    skipped += sum(bool(re.match(DATE + r"\s+(?!(?:to|until|through|-|–)\s*\d)\S", ln, re.I)) and not LINE.match(ln) for ln in lines)
+    days = []
     for m in hits:
         day, (cents, sign) = parse_date(m[1], order), parse_amount(m[3])
         now = parse_amount(m[4]) if m[4] else None
@@ -253,6 +284,7 @@ def read_pdf(data, currency, order, ai=None):
         if sign == 0 and now is not None and balance is not None and abs(now - balance) == cents:
             sign = 1 if now > balance else -1          # the running balance tells us which way it went
         balance = now if now is not None else balance
+        days += [day] if day else []
         if not day:
             skipped += 1
         elif sign < 0 or (sign == 0 and not signed):
@@ -262,7 +294,8 @@ def read_pdf(data, currency, order, ai=None):
     notes = _date_note(certain, order)
     if unsure:
         notes.append("Some amounts had no plus or minus sign, so I treated them as payments.")
-    return _finish(found, skipped, notes)
+    said = period("\n".join(ln for ln in lines if not LINE.match(ln)), order, certain and any(re.match(NUMBERS, m[1]) for m in hits), days) if days else None
+    return _finish(found, skipped, notes, days, said, certain)
 
 
 def _from_ai(text, currency, ai):
@@ -275,7 +308,7 @@ def _from_ai(text, currency, ai):
             found.append((day, r["description"], value[0], r.get("currency") or currency))
         else:
             skipped += 1
-    return _finish(found, skipped, ["This PDF was messy, so AI read it. I kept only lines I could match to the text."])
+    return _finish(found, skipped, ["This PDF was messy, so AI read it. I kept only lines I could match to the text."], sure=False)
 
 
 def read_statement(name, data, currency="USD", order="DMY", ai=None):
@@ -300,8 +333,9 @@ def save(store, st):
                 continue                                  # it belongs to the same company on another Gmail, which has its receipt
             store.run("INSERT OR IGNORE INTO charges(date,company_key,company,raw,cents,currency,fingerprint) "
                       "VALUES(?,?,?,?,?,?,?)", r.date, r.key, r.company, r.raw, r.cents, r.currency, r.fingerprint)
-        store.run("INSERT INTO statements(start,end,rows,skipped,at) VALUES(?,?,?,?,?)",
-                  st.start, st.end, len(st.rows), st.skipped, store.now())
+        st.end = min(st.end, max(st.last or st.end, store.now()[:10]))        # a month that isn't over yet covers only the days so far
+        store.run("INSERT INTO statements(start,end,rows,skipped,at,sure) VALUES(?,?,?,?,?,?)",
+                  st.start, st.end, len(st.rows), st.skipped, store.now(), int(st.sure))
         new = store.one("SELECT count(*) c FROM charges")["c"] - before
         store.log("statement read", "ok",
                   f"{len(st.rows)} charges, {new} new, {st.skipped} unreadable lines, {st.start} to {st.end}. "

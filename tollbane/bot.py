@@ -132,7 +132,10 @@ class Bot:
         st = reader.read_statement(name, data, self.cfg.currency, self.cfg.date_order, self.services.ai)
         reader.save(self.store, st)
         found = after.scan(self.store)
-        self.store.run("UPDATE reminders SET done=1 WHERE kind='statement' AND due<=?", st.end)
+        for r in self.store.all("SELECT * FROM reminders WHERE kind='statement' AND done=0 AND due<=?", st.end):
+            now = after.state(self.store, self.store.sub(r["sub_id"]))
+            if not now or now["kind"] not in ("unknown", "part", "mail"):     # otherwise it was not really checked
+                self.store.run("UPDATE reminders SET done=1 WHERE id=?", r["id"])
         return st, found
 
     def _statement(self, message):
@@ -185,7 +188,7 @@ class Bot:
         """A charge that might be from something they cancelled. Only they can tell."""
         by = after.taker(c)
         self.say(f"❓ <b>Is this {e(sub['company'])}?</b>\nYou cancelled it on {sub['confirmed_at'][:10]}, but {money(c['cents'], c['currency'])} was taken on {c['date']}. "
-                 f"It says “{e(c['company'])}”.{' ' + after.LOOK_UP[by] if by else ''}",
+                 f"It says “{e(c['company'])}”.{' ' + e(after.hint(self.store, c)) if after.hint(self.store, c) else ''}{' ' + after.LOOK_UP[by] if by else ''}",
                  [[b("Yes, that's them", f"theirs:{sub['id']}:{c['id']}:yes"), b("No, something else", f"theirs:{sub['id']}:{c['id']}:no")]])
 
     def theirs(self, sub, charge, yes):

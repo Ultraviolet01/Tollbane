@@ -1,0 +1,5 @@
+# What Tollbane uses directly. requirements.txt is made from this file: see "Tests" in the README.
+pypdf>=6
+anthropic>=2
+segno>=1.6
+cryptography>=44

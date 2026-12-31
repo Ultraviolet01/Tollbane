@@ -1,4 +1,3 @@
-import io
 
 import pytest
 
@@ -57,13 +56,18 @@ def test_bad_files_get_a_friendly_error(name, data):
 
 
 def make_pdf(lines):
-    from reportlab.pdfgen import canvas
-    out = io.BytesIO()
-    c = canvas.Canvas(out)
-    for i, line in enumerate(lines):
-        c.drawString(40, 800 - 16 * i, line)
-    c.save()
-    return out.getvalue()
+    """One page of plain text, written by hand so that the tests need no PDF library."""
+    safe = lambda t: t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    page = "BT /F1 12 Tf 40 800 Td 16 TL " + " ".join(f"({safe(line)}) Tj T*" for line in lines) + " ET"
+    parts = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+             f"<</Length {len(page)}>>stream\n{page}\nendstream", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, places = "%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        places.append(len(out))
+        out += f"{n} 0 obj\n{part}\nendobj\n"
+    table = "".join(f"{at:010} 00000 n \n" for at in places)
+    return (out + f"xref\n0 6\n0000000000 65535 f \n{table}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n{len(out)}\n%%EOF\n").encode("latin-1")
 
 
 def test_pdf_uses_the_balance_to_tell_in_from_out():

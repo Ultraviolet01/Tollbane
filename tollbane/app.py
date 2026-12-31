@@ -15,7 +15,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,16 +23,10 @@ from .bot import Bot
 from .config import Config
 from .db import Store
 from .services import AgentMail, ServiceError, Services, Telegram, call
-from .worker import Worker
+from .worker import Worker, where
 
 COMMANDS = {"scan": "Scan my Gmail", "approvals": "Waiting for my yes", "subs": "Your subscriptions", "status": "Scoreboard", "history": "Everything I've done", "trial": "Warn me before a trial bills",
             "account": "Name and email on your accounts", "proof": "Get the evidence", "delete": "Erase everything", "help": "How this works"}
-
-
-def where(err):
-    """The kind of mistake and the lines it came from. Not its message, which can quote somebody's email."""
-    steps = [f"{Path(s.filename).name}:{s.lineno}" for s in traceback.extract_tb(err.__traceback__)]
-    return f"{type(err).__name__} at {' > '.join(steps[-4:])}"
 
 
 class Tollbane:
@@ -165,6 +158,7 @@ def poll(app):
         time.sleep(1)
 
 
+WAKE_GAP = 60                                            # seconds. The timer calls every 5 minutes
 MACHINE = ("/telegram", "/tick", "/hold")                # everything else belongs to the website
 
 
@@ -176,7 +170,7 @@ def mail_path(secret):
 def server(app, port=8080):
     from . import web
     secret, site = app.cfg.webhook_secret, hasattr(app, "accounts")
-    waking = threading.Lock()
+    waking, woke = threading.Lock(), [-WAKE_GAP]
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 60                                     # a stuck visitor doesn't hold a thread for ever
@@ -214,9 +208,11 @@ def server(app, port=8080):
             self._site("GET") if site else self._reply(404, "")
 
         def _wake(self):
-            """Stays open while there is work, so the Sprite stays up. One at a time: anybody can call this."""
-            if waking.acquire(blocking=False):
+            """Stays open while there is work, so the Sprite stays up. Anybody can call this, so it works once in a while, one at a time."""
+            now = time.time()                            # not a stopwatch: those stand still while the Sprite sleeps
+            if not 0 <= now - woke[0] < WAKE_GAP and waking.acquire(blocking=False):
                 try:
+                    woke[0] = now
                     if site:
                         app.woken()
                     app.tick()                           # everyone's turn, to the end: we would fall asleep halfway through a new reply

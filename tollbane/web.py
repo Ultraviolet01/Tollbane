@@ -503,7 +503,7 @@ class Room:
             body = pages.dispute(sub, late, self._letter(sub) if self._agreed(sub, late) else "", self.token)
         elif sub["status"] == "cancelled":
             if charge := after.question(self.store, sub):
-                body = pages.theirs(sub, charge, after.LOOK_UP.get(after.taker(charge), ""), self.token)
+                body = pages.theirs(sub, charge, f"{pages.days(after.hint(self.store, charge))} {after.LOOK_UP.get(after.taker(charge), '')}".strip(), self.token)
             else:
                 body = pages.proven(sub, proof, after.state(self.store, sub))
         elif needs := asks.still(self.store, sub["id"]) if sub["status"] in ("waiting", "not_proven") else []:

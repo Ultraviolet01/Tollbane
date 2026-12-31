@@ -10,7 +10,7 @@ An agent on Telegram, with a website, that finds subscriptions wasting your mone
 
 **Live site:** https://tollbane-b7rha.sprites.app. Please read [the note about Google's warning](#googles-warning-when-you-sign-in) before you sign in.
 
-**On your own computer, without any account:**
+**On your own computer, without any account** (Python 3.12 or newer):
 
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
     .venv/bin/python -m tollbane demo
@@ -228,6 +228,16 @@ All on 27 and 28 December 2026.
 - No real company has been phoned. That needs a paid phone number, so people get the call helper for their own phone.
 - No real company has been asked to cancel by email. The live test used a made-up one.
 
+**What a review of the code found, fixed on 31 December 2026**
+
+- A statement that began up to 14 days after the day a payment was due still counted as a check. Now it has to cover that day, by the dates printed in it or by its own first and last lines. Lines that couldn't be read, dates that can be read two ways, and PDFs that an AI had to read are never an all-clear.
+- A receipt from another company for the same amount could hide a charge from Apple. Now it is only shown as a hint, and you decide.
+- An unexpected answer from a mail or phone service could leave a request "sending" until the next restart. Now it is marked "may have gone out", you are told once, and it is never repeated.
+- Anybody could open `/wake` again and again to start work. Now it works at most once a minute.
+- Only the lowest version of each library was given. Now `requirements.txt` fixes every version with its fingerprint, and GitHub looks for known security holes every week.
+
+**What it also asked for, and is still open:** Google's own security review, a key kept outside this server, and a test by somebody outside the project.
+
 ## The safety promises, and what tries to break them
 
 `tests/test_safety.py` attacks the whole website and every email that leaves for an AI. Each promise below was also checked the other way round: the code that keeps it was broken on purpose, and a test failed.
@@ -253,9 +263,9 @@ On the live server, the night of 28 to 29 December 2026 passed with nobody using
 
 ## Tests
 
-There are 445 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
+There are 474 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
-    .venv/bin/pip install pytest reportlab && .venv/bin/python -m pytest -q
+    .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 
 | Promise | Checked in |
 | --- | --- |
@@ -265,8 +275,16 @@ There are 445 automated tests. They need no accounts and contact nobody. GitHub 
 | A screenshot is seen only by you, and never counts as the company's word | `test_picture.py` |
 | Tollbane reads the words in a screenshot itself, then still asks you | `test_sight.py`, `test_picture.py` |
 | A charge under another name, like "Apple", is asked about after you cancel, never passed over | `test_after.py` |
+| "Checked: no new charge" only when your statement really covers the day it was due, and every line could be read | `test_after.py` |
+| An unexpected mistake never leaves a request hanging, and never sends it twice | `test_crash.py` |
 | What a company asks for reaches you, and you answer it | `test_asks.py`, `test_number.py` |
 | People never see each other's data | `test_safety.py`, `test_web.py`, `test_asks.py` |
 | Calls: transcripts, recording, offers and fees refused | `test_phone.py`, `test_talk.py` |
 | Backups are locked and bring everything back | `test_box.py` |
 | Reminders go only to you, and stop | `test_alerts.py` |
+
+To use newer libraries, change `requirements.in` or `requirements-dev.in`, then run the command at the top of the `.txt` file with the same name.
+
+## License
+
+[MIT](LICENSE). The fonts have [their own license](tollbane/static/FONTS-LICENSE.txt). Company names and logos belong to their owners.

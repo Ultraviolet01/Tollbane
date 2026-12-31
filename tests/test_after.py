@@ -85,11 +85,14 @@ def test_other_payments_are_left_alone(store):
     assert now["kind"] == "clean" and now["text"] == "No ₦24,000.00 charge from Apple in your statement up to 2027-01-06"
 
 
-def test_a_store_line_with_another_companys_receipt_is_explained(store):
+def test_another_receipt_for_the_same_amount_is_only_a_hint(store):
+    """The same price two days apart doesn't make it the same payment."""
     i = cancelled(store)
-    store.run("INSERT INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES('2027-01-02','otherapp','Otherapp','Receipt in Gmail',2400000,'NGN','x','gmail',365)")
-    statement(store, ("2027-01-03", "APPLE.COM/BILL", "24000.00"))
-    assert kind(store, i) == "clean"
+    store.run("INSERT INTO charges(date,company_key,company,raw,cents,currency,fingerprint,source,period) VALUES('2027-01-01','otherapp','Otherapp','Receipt in Gmail',2400000,'NGN','x','gmail',365)")
+    found = statement(store, ("2027-01-03", "APPLE.COM/BILL", "24000.00"))
+    assert "maybe_late" in [f["kind"] for f in found] and kind(store, i) == "ask"
+    c = after.question(store, store.sub(i))
+    assert after.hint(store, c) == "You also have a receipt from Otherapp for the same amount on 2027-01-01, so it may be that one."
 
 
 def test_an_unknown_price_is_never_called_clean(store):
@@ -112,11 +115,116 @@ def test_without_a_known_store_only_the_exact_price_is_asked_about(store):
     assert [f["kind"] for f in statement(store, ("2027-01-04", "APPLE.COM/BILL", "24000.00"))] == ["maybe_late"]
 
 
-def test_a_statement_that_skips_the_day_is_not_a_check(store):
+def text_of(*rows, before=""):
+    return (before + "Date,Description,Amount\n" + "".join(f"{r}\n" for r in rows)).encode()
+
+
+def read(store, data, name="s.csv", ai=None):
+    reader.save(store, reader.read_statement(name, data, "NGN", "DMY", ai))
+    return after.scan(store)
+
+
+@pytest.mark.parametrize("first", ["2026-12-25", "2026-12-28", "2027-01-05", "2027-03-01"])
+def test_a_statement_that_may_have_begun_too_late_is_not_a_check(store, first):
+    """Due on 24 December. The first payment in the file says nothing about the days before it."""
     i = cancelled(store)
-    statement(store, ("2027-03-20", "SHOP", "5.00"), first="2027-03-01")
+    read(store, text_of(f"{first},CAFE,-3.00", "2027-03-20,SHOP,-5.00"))
     now = after.state(store, store.sub(i))
-    assert now["kind"] == "unknown" and "doesn't show 2026-12-24" in now["text"]
+    assert now["kind"] == "unknown" and "may not cover 2026-12-24" in now["text"]
+
+
+@pytest.mark.parametrize("before", ["Statement period,01/12/2026 to 31/12/2026\n", "Account,123\nStart date,1 December 2026\nEnd date,31 December 2026\n", "Transactions from 2026-12-01 to 2026-12-31\n"])
+def test_the_dates_a_statement_prints_are_enough(store, before):
+    i = cancelled(store)
+    store.clock = lambda: __import__("datetime").datetime(2027, 1, 9, tzinfo=__import__("datetime").timezone.utc)
+    read(store, text_of("2026-12-26,CAFE,-3.00", before=before))
+    now = after.state(store, store.sub(i))
+    assert now["kind"] == "clean" and now["until"] == "2026-12-31"
+
+
+@pytest.mark.parametrize("before", [
+    "Offer valid from 01/12/2026 to 31/12/2026\n",                            # not about the statement
+    "Statement period,01/12/2026 to 28/12/2026\n",                            # a payment outside it, so it can't be right
+    "Statement period,31/12/2026 to 01/12/2026\n"])
+def test_dates_that_cannot_be_the_period_are_ignored(store, before):
+    i = cancelled(store)
+    read(store, text_of("2026-12-26,CAFE,-3.00", "2026-12-30,CAFE,-3.00", before=before))
+    assert kind(store, i) == "unknown"
+
+
+def test_a_period_that_is_not_over_covers_only_the_days_so_far(store):
+    i = cancelled(store)
+    store.clock = lambda: __import__("datetime").datetime(2026, 12, 26, tzinfo=__import__("datetime").timezone.utc)
+    read(store, text_of("2026-12-20,CAFE,-3.00", before="Statement period,01/12/2026 to 31/12/2026\n"))
+    assert kind(store, i) == "unknown"
+
+
+def test_two_statements_with_a_hole_between_them_are_not_a_check(store):
+    i = cancelled(store)
+    read(store, text_of("2026-12-20,CAFE,-3.00", "2026-12-24,CAFE,-3.00"))
+    read(store, text_of("2026-12-27,CAFE,-3.00", "2027-01-20,CAFE,-3.00"))
+    assert kind(store, i) == "unknown"
+    read(store, text_of("2026-12-25,CAFE,-4.00", "2026-12-26,CAFE,-4.00"))     # now it is filled
+    assert kind(store, i) == "clean"
+
+
+def test_money_coming_in_also_shows_the_day_was_there(store):
+    i = cancelled(store)
+    read(store, text_of("2026-12-20,WAGES,+500.00", "2026-12-26,CAFE,-3.00", "2026-12-30,WAGES,+500.00"))
+    assert kind(store, i) == "clean"
+
+
+def test_lines_that_could_not_be_read_are_never_an_all_clear(store):
+    i = cancelled(store)
+    read(store, text_of("2026-12-20,CAFE,-3.00", "2026-12-24,SOMETHING,2x4000y0", "2027-01-10,SHOP,-5.00"))
+    now = after.state(store, store.sub(i))
+    assert now["kind"] == "part" and "couldn't be read for certain" in now["text"]
+    read(store, text_of("2026-12-20,CAFE,-3.00", "2027-01-10,SHOP,-5.00"))     # a good copy settles it
+    assert kind(store, i) == "clean"
+
+
+def test_opening_balances_and_totals_are_not_unread_lines(store):
+    i = cancelled(store)
+    read(store, text_of("2026-12-20,Opening balance,", "2026-12-20,CAFE,-3.00", "2027-01-10,SHOP,-5.00", "Total,,-8.00"))
+    assert kind(store, i) == "clean"
+
+
+def test_dates_that_can_be_read_two_ways_are_never_an_all_clear(store):
+    i = cancelled(store, next_bill="2027-01-04", at="2027-01-05")
+    read(store, text_of("03/01/2027,CAFE,-3.00", "09/01/2027,SHOP,-5.00"))
+    assert kind(store, i) == "part"
+
+
+def test_a_pdf_that_ai_had_to_read_is_never_an_all_clear(store):
+    from test_statements import make_pdf
+
+    class AI:
+        def extract_charges(self, text):
+            return [{"date": "2026-12-20", "description": "CAFE", "amount": "3.00", "currency": "NGN", "source_line": "Dec 20 2026 | CAFE | 3.00"},
+                    {"date": "2027-01-10", "description": "SHOP", "amount": "5.00", "currency": "NGN", "source_line": "Jan 10 2027 | SHOP | 5.00"}]
+    i = cancelled(store)
+    read(store, make_pdf(["A strange statement layout nobody has seen", "Dec 20 2026 | CAFE | 3.00", "On the 24th of December: APPLE took 24,000.00", "Jan 10 2027 | SHOP | 5.00"]), "s.pdf", AI())
+    assert kind(store, i) == "part"                       # it left the Apple line out, and nobody would have known
+
+
+def test_a_pdf_line_that_breaks_in_two_is_noticed(store):
+    from test_statements import make_pdf
+    i = cancelled(store)
+    good = ["20/12/2026 CAFE -3.00", "26/12/2026 CAFE -3.00", "10/01/2027 SHOP -5.00"]
+    read(store, make_pdf(["My Bank, statement of account for you", *good[:1], "24/12/2026 APPLE.COM/BILL", "CORK IE -24,000.00", *good[1:]]), "s.pdf")
+    assert kind(store, i) == "part"
+    read(store, make_pdf(["My Bank, statement of account for you", "Statement period: 01/12/2026 - 31/01/2027", *good]), "s.pdf")
+    assert kind(store, i) == "clean"
+
+
+def test_the_reminder_stays_until_the_day_is_really_checked(ready):
+    i = cancelled(ready.store, currency="USD", cents=2400)
+    ready.store.run("INSERT INTO reminders(sub_id,kind,due,text) VALUES(?,'statement','2027-01-02','Time to check')", i)
+    left = lambda: ready.store.one("SELECT count(*) n FROM reminders WHERE sub_id=? AND done=0", i)["n"]
+    ready.upload("a.csv", text_of("2027-01-05,CAFE,-3.00", "2027-01-20,SHOP,-5.00"))
+    assert left() == 1
+    ready.upload("b.csv", text_of("2026-12-20,CAFE,-3.00", "2027-01-20,SHOP,-5.00"))
+    assert left() == 0
 
 
 def test_a_clean_check_is_written_down_once(store):

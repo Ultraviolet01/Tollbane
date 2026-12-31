@@ -2,7 +2,10 @@
 import hashlib
 import json
 import re
+import sys
+import traceback
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from . import asks, checker, evidence, lock, phone, spots
 from .db import iso
@@ -13,6 +16,12 @@ LISTEN_DAYS = 60
 SILENT = (3, 7, 14)    # days without an answer before the person is told. The first is cfg.nudge_days
 FAST = 15             # minutes to stay awake for a quick answer
 AFTER = (24, 72, 168)      # hours before the first, second and last reminder about something that is still open
+
+
+def where(err):
+    """The kind of mistake and the lines it came from. Not its message, which can quote somebody's email."""
+    steps = [f"{Path(s.filename).name}:{s.lineno}" for s in traceback.extract_tb(err.__traceback__)]
+    return f"{type(err).__name__} at {' > '.join(steps[-4:])}"
 
 
 def _tag(job):
@@ -39,9 +48,16 @@ class Worker:
             self._guard(self._start, job)
         for job in self.store.all("SELECT * FROM jobs WHERE status='calling'"):
             self._guard(self._follow_call, job)
-        self._read_mail()
-        self._nudge()
-        self._remind()
+        for name, step in (("inbox", self._read_mail), ("silence", self._nudge), ("what is open", self._remind), ("reminders", lambda: self._reminders(now))):
+            try:
+                step()
+                self.down.discard(f"{name} crashed")
+            except ServiceError:
+                raise
+            except Exception as err:                      # the other three still get their turn
+                self._crash(name, err)
+
+    def _reminders(self, now):
         for r in self.store.all("SELECT * FROM reminders WHERE done=0 AND due<=?", now[:10]):
             self.store.run("UPDATE reminders SET done=1 WHERE id=?", r["id"])
             if spots.outdated(self.store, r):
@@ -65,6 +81,38 @@ class Worker:
             if job["id"] not in self.down:                # say it once, not every few seconds
                 self.store.log("service problem", "error", str(e), job["sub_id"], job["id"])
             self.down.add(job["id"])
+        except Exception as err:
+            self._crash(job["id"], err, job)
+            self._settle_crash(job, self.store.job(job["id"]))
+        now = self.store.job(job["id"])
+        if now["status"] == "calling" and self._overdue(now):
+            self._unknown(now, "The phone service never said how the call ended")
+
+    def _crash(self, what, err, job=None):
+        """A mistake nobody planned for. Written down once, not every few seconds."""
+        key = f"{what} crashed"
+        if key not in self.down:
+            print(f"worker crashed: {where(err)}", file=sys.stderr)
+            self.store.log("worker crashed", "error", type(err).__name__, *((job["sub_id"], job["id"]) if job else ()))
+        self.down.add(key)
+
+    def _settle_crash(self, before, job):
+        """Leaves nothing half done. What may have gone out is never sent again."""
+        starting, status = before["status"] == "queued", job["status"]
+        if status == "sending" and job["route"] != "pack":
+            self._unknown(job, "Something unexpected happened while this was being sent")
+        elif starting and status in ("queued", "sending"):                    # nothing had left yet
+            self._set(job, "failed", note="Something went wrong before anything was sent")
+            self.ui.failed(job, "Something went wrong on my side before anything was sent.")
+        elif starting and status in ("waiting", "calling"):                   # it left, so listen for the answer
+            sub = self.store.sub(job["sub_id"])
+            self._sub(sub["id"], status="waiting", route=job["route"], requested_at=sub["requested_at"] or self.store.now())
+        elif status == "done" and self.store.sub(job["sub_id"])["status"] == "waiting":
+            self._unknown(job, "Something went wrong while I was checking the call")
+
+    def _overdue(self, job):
+        begun = datetime.strptime(job["started_at"] or self.store.now(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return self.store.clock() - begun > timedelta(seconds=self.cfg.max_call_seconds + 1200)
 
     def _set(self, job, status, **more):
         fields = {"status": status, **more}
@@ -171,10 +219,7 @@ class Worker:
     def _follow_call(self, job):
         s = self.services.phone.status(job["external_id"])
         if not s["ended"]:
-            begun = datetime.strptime(job["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-            if self.store.clock() - begun > timedelta(seconds=self.cfg.max_call_seconds + 1200):
-                self._unknown(job, "The phone service never said how the call ended")
-            return
+            return                                        # _guard ends it when it takes far too long
         this, heard = job["external_id"], s["transcript"].strip()
         # The words come first. Whatever happens after this line, what was said is in the database.
         if heard:
