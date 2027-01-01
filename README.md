@@ -58,9 +58,37 @@ This is a real warning it sent, two days before a charge:
 ![Tollbane's architecture, from a statement and Gmail to a proven cancellation](docs/architecture.png)
 
 - **One Sprite** holds the website, the bot, the worker and a private database for each person. It sleeps when nobody needs it, and a timer wakes it to check for replies.
-- **Sprites connectors** link it to Telegram, Box, Deepgram and the AI services, so those keys never sit in the app.
+- **[8 Sprites connectors](#the-sprites-connectors-it-uses)** link it to Telegram, Box, Deepgram and the AI services, so those keys never sit in the app.
 - **Plain code holds the approval lock.** AI reads and suggests. It can't approve, send or cancel, and it can only lower a result to "Not proven", never raise one.
 - **The history can't be edited** without it showing, and a send that may have gone out is never repeated.
+
+## The Sprites connectors it uses
+
+Tollbane uses **8 Sprites connectors**, for 7 services. It calls them at `api.sprites.dev`, and the connector adds the key, so no key for these services is in the code or on the Sprite.
+
+| Connector | What it does in Tollbane | Evidence |
+| --- | --- | --- |
+| **Telegram** (two: messages and files) | Sends warnings, asks for your yes, receives statements, screenshots and voice notes | The [warning above](docs/warning.jpg), sent on 1 January 2027 at 00:00:10 UTC |
+| **Box** | Keeps a locked backup of every account, the owner's proof, and how each company behaved | A locked backup was saved on each of the 6 days from 27 December to 1 January. One was brought back and matched |
+| **Deepgram** | Turns voice notes into words, and writes a call down a second time to check it | A real voice note was heard on 29 December at 08:47:53 UTC |
+| **Anthropic** | Searches the web for how to cancel | On 28 December at 09:41:08 UTC it found no contact it could trust for Testgym, so Tollbane asked instead of guessing |
+| **Gemini** | Reads receipts and replies first | 12 of 12 test receipts and 11 of 12 test replies |
+| **OkeyMeta** | Takes over when Gemini can't answer | 12 of 12 receipts and 12 of 12 replies, twice |
+| **Groq** | Takes over after that | 9 of 12 and 9 of 12. Its speed limit caused the 3 it missed |
+
+**Checked again on the live Sprite on 1 January 2027, 08:11 UTC.** One real call through each service:
+
+| Connector | What came back | Time |
+| --- | --- | --- |
+| Telegram | The bot's own name, `Tollbane_bot` | 0.9 s |
+| Box | 3 locked backup files, the newest from 00:00:17 UTC that day | |
+| Deepgram | The words of a sample recording | 1.1 s |
+| Anthropic | "Testgym, $24.99", read from a made-up receipt | 2.0 s |
+| Gemini | The same | 0.7 s |
+| OkeyMeta | The same | 5.5 s |
+| Groq | The same | 0.5 s |
+
+Box sometimes answers with an error. Tollbane tries again by itself, and every day's backup got through. You can see the connector addresses it expects in [`.env.example`](.env.example), and how to add them in [docs/setup.md](docs/setup.md#run-it-on-a-sprite). Gmail is not a connector: each person signs in with Google.
 
 ## Is it real?
 
