@@ -18,12 +18,17 @@ In the UK alone, [almost 10 million subscriptions are unwanted](https://www.gov.
 
 **Live site:** https://tollbane-b7rha.sprites.app. Google shows a warning first: [here is why](#googles-warning-when-you-sign-in).
 
-**On your own computer, without any account** (Python 3.12 or newer):
+## Run it and check it yourself
 
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    .venv/bin/python -m tollbane demo
+Three lines. You need Python 3.12 or newer, and no account, no key and no settings:
 
-This plays a whole practice cancellation in the terminal and contacts nobody.
+    git clone https://github.com/Ultraviolet01/Tollbane && cd Tollbane
+    python3 start.py          # play a whole practice cancellation
+    python3 start.py check    # run all 474 tests and the demo, and see if the live site answers
+
+The check takes about a minute and says **All good** or what failed. Both use pretend companies and contact none. Checked on Linux. On Windows, use WSL.
+
+**Using an AI tool to look at this?** [AGENTS.md](AGENTS.md) tells it how to run everything, where to check each claim, and what isn't proven.
 
 ## What it does
 
@@ -123,7 +128,7 @@ On 28 December 2026 it was tested between two real Gmail accounts, with a made-u
 | 15:42 | Answer sent, after a second yes |
 | 15:46 | "Your membership has been cancelled." **Proven**, reference TG48213 |
 
-There are also 474 automated tests, which GitHub runs after every change. Everything that was tested, what went wrong and what isn't proven yet is in **[docs/tests.md](docs/tests.md)**.
+There are also 474 automated tests. [Run them yourself](#run-it-and-check-it-yourself) with one command. GitHub runs them after every change. Everything that was tested, what went wrong and what isn't proven yet is in **[docs/tests.md](docs/tests.md)**.
 
 ## Google's warning when you sign in
 

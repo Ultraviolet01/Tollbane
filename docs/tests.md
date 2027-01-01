@@ -151,7 +151,7 @@ On the live server, the night of 28 to 29 December 2026 passed with nobody using
 
 There are 474 automated tests. They need no accounts and contact nobody. GitHub runs all of them, and the demo, after every change.
 
-    .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
+    python3 start.py check
 
 | Promise | Checked in |
 | --- | --- |
