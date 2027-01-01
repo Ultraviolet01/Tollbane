@@ -203,6 +203,14 @@ This one was not made up. On 28 December 2026 Tollbane scanned a real Gmail and 
 
 The evidence file itself is private, so it isn't linked here.
 
+## A real warning before a charge
+
+Tollbane tells you two days before a free trial ends, a plan renews or a price goes up, so you can decide before the money goes. This is a real message it sent in Telegram on 1 January 2027:
+
+![A Telegram message from Tollbane: "Anthropic PBC will charge you on 2027-01-03. Cancel before then if you don't want it."](docs/warning.jpg)
+
+It found the renewal date in Anthropic's own email from 3 December. On its first scan, on 27 December, it set the warning by itself, and it sent it at 00:00 UTC on 1 January. Nobody asked it to.
+
 ## Other checks we ran
 
 All on 27 and 28 December 2026.
