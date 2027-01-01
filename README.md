@@ -69,8 +69,8 @@ Tollbane uses **8 Sprites connectors**, for 7 services. It calls them at `api.sp
 | Connector | What it does in Tollbane | Evidence |
 | --- | --- | --- |
 | **Telegram** (two: messages and files) | Sends warnings, asks for your yes, receives statements, screenshots and voice notes | The [warning above](docs/warning.jpg), sent on 1 January 2027 at 00:00:10 UTC |
-| **Box** | Keeps a locked backup of every account, the owner's proof, and how each company behaved | A locked backup was saved on each of the 6 days from 27 December to 1 January. One was brought back and matched |
-| **Deepgram** | Turns voice notes into words, and writes a call down a second time to check it | A real voice note was heard on 29 December at 08:47:53 UTC |
+| **Box** | Keeps a locked backup of every account, and the owner's proof | [See below](#the-partner-products-it-uses-box-and-deepgram) |
+| **Deepgram** | Turns voice notes into words, and writes a call down a second time to check it | [See below](#the-partner-products-it-uses-box-and-deepgram) |
 | **Anthropic** | Searches the web for how to cancel | On 28 December at 09:41:08 UTC it found no contact it could trust for Testgym, so Tollbane asked instead of guessing |
 | **Gemini** | Reads receipts and replies first | 12 of 12 test receipts and 11 of 12 test replies |
 | **OkeyMeta** | Takes over when Gemini can't answer | 12 of 12 receipts and 12 of 12 replies, twice |
@@ -89,6 +89,28 @@ Tollbane uses **8 Sprites connectors**, for 7 services. It calls them at `api.sp
 | Groq | The same | 0.5 s |
 
 Box sometimes answers with an error. Tollbane tries again by itself, and every day's backup got through. You can see the connector addresses it expects in [`.env.example`](.env.example), and how to add them in [docs/setup.md](docs/setup.md#run-it-on-a-sprite). Gmail is not a connector: each person signs in with Google.
+
+## The partner products it uses: Box and Deepgram
+
+**Box is Tollbane's safe and its memory.** [`backup.py`](tollbane/backup.py), [`memory.py`](tollbane/memory.py), [`worker.py`](tollbane/worker.py)
+
+| What Box is used for | Evidence |
+| --- | --- |
+| **Backup.** Once a day, a locked copy of every account goes to Box. Box can't read it, and only the owner's recovery code opens it | Saved on all 6 days from 27 December to 1 January. Box holds 3 locked files, the newest from 1 January, 00:00:17 UTC |
+| **Coming back from a lost server.** `python -m tollbane restore` brings everything back from Box | The locked copy was brought back into an empty folder, and matched the live data |
+| **Proof.** The owner's receipt and evidence, one folder for each company | Tested in [`test_box.py`](tests/test_box.py). Not used for real yet: the owner's account has no finished cancellation |
+| **Memory.** What worked with each company, without names, emails or prices, so the next person is helped faster | Tested in [`test_box.py`](tests/test_box.py). Empty so far, because no real company has been emailed |
+
+**Deepgram gives Tollbane ears, and a second opinion.** [`services.py`](tollbane/services.py), [`voice.py`](tollbane/voice.py), [`checker.py`](tollbane/checker.py)
+
+| What Deepgram is used for | Evidence |
+| --- | --- |
+| **Voice notes.** You say "cancel my Netflix" in Telegram. Nova-3 turns it into words, and is told the names of your subscriptions so it hears them right | A real voice note was heard on 29 December at 08:47:53 UTC, and Deepgram got the company's name right. Tested in [`test_voice.py`](tests/test_voice.py) |
+| **Checking calls.** A call only counts as proof if a second transcript, made by Deepgram from the recording, agrees with the first | In a practice call on 27 December, both transcripts had the same reference, FG48213. The company was played by an AI. Tested in [`test_phone.py`](tests/test_phone.py) |
+
+A voice note can start a request but never approve one, because anybody could say "yes". Deepgram is asked not to learn from your recordings.
+
+Tollbane doesn't use the other two partners, Pinecone and WorkOS.
 
 ## Is it real?
 
