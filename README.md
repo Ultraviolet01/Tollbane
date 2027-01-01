@@ -20,13 +20,32 @@ In the UK alone, [almost 10 million subscriptions are unwanted](https://www.gov.
 
 ## Run it and check it yourself
 
-Three lines. You need Python 3.12 or newer, and no account, no key and no settings:
+You need Python 3.12 or newer, and no account, no key and no settings. First, get the code:
 
     git clone https://github.com/Ultraviolet01/Tollbane && cd Tollbane
-    python3 start.py          # play a whole practice cancellation
-    python3 start.py check    # run all 474 tests and the demo, and see if the live site answers
 
-The check takes about a minute and says **All good** or what failed. Both use pretend companies and contact none. Checked on Linux. On Windows, use WSL.
+Then run any of these. The first one you run installs what it needs, in this folder only.
+
+| What you want | Command |
+| --- | --- |
+| **Play the demo**, a whole practice cancellation | `python3 start.py` |
+| **Check everything:** all 474 tests, the demo and the live site | `python3 start.py check` |
+| Run only the tests | `python3 start.py test` |
+| Run one test file, after any of the above | `.venv/bin/python -m pytest -q tests/test_safety.py` |
+| Start your own Tollbane | [The steps are below](#run-your-own-on-a-sprite) |
+
+The check takes about a minute and ends like this:
+
+    Tests...
+      OK: 474 passed
+    Demo...
+      OK: a whole practice cancellation, and its history is unchanged
+    Live site...
+      OK: https://tollbane-b7rha.sprites.app answers
+
+    All good. It took 34 seconds.
+
+The tests and the demo use pretend companies and contact none. Checked on Linux. On Windows, use WSL.
 
 **Using an AI tool to look at this?** [AGENTS.md](AGENTS.md) tells it how to run everything, where to check each claim, and what isn't proven.
 
@@ -93,7 +112,7 @@ Tollbane uses **8 Sprites connectors**, for 7 services. It calls them at `api.sp
 | OkeyMeta | The same | 5.5 s |
 | Groq | The same | 0.5 s |
 
-Box sometimes answers with an error. Tollbane tries again by itself, and every day's backup got through. You can see the connector addresses it expects in [`.env.example`](.env.example), and how to add them in [docs/setup.md](docs/setup.md#run-it-on-a-sprite). Gmail is not a connector: each person signs in with Google.
+Box sometimes answers with an error. Tollbane tries again by itself, and every day's backup got through. You can see the connector addresses it expects in [`.env.example`](.env.example), and how to add them in [the steps below](#run-your-own-on-a-sprite). Gmail is not a connector: each person signs in with Google.
 
 ## The partner products it uses: Box and Deepgram
 
@@ -128,7 +147,7 @@ On 28 December 2026 it was tested between two real Gmail accounts, with a made-u
 | 15:42 | Answer sent, after a second yes |
 | 15:46 | "Your membership has been cancelled." **Proven**, reference TG48213 |
 
-There are also 474 automated tests. [Run them yourself](#run-it-and-check-it-yourself) with one command. GitHub runs them after every change. Everything that was tested, what went wrong and what isn't proven yet is in **[docs/tests.md](docs/tests.md)**.
+There are also 474 automated tests. [Run them yourself](#run-it-and-check-it-yourself) with one command, `python3 start.py check`. GitHub runs them after every change. Everything that was tested, what went wrong and what isn't proven yet is in **[docs/tests.md](docs/tests.md)**.
 
 ## Google's warning when you sign in
 
@@ -158,6 +177,41 @@ Until the review is done, Google also limits Tollbane to 100 people.
 
 </details>
 
+## Run your own on a Sprite
+
+You need a Fly.io account and Telegram. To start, only the two Telegram connectors are needed. Everything else can be added later.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and keep the token private.
+2. In the Fly.io dashboard, open **Sprites, Connectors** and add **Custom API** connectors for Telegram: `https://api.telegram.org/bot<token>` and, for file downloads, `https://api.telegram.org/file/bot<token>`. Give only this Sprite access.
+3. Optional connectors: Gemini, Custom API for OkeyMeta (`https://api.okeymeta.com.ng`) and Groq (`https://api.groq.com`), Anthropic, AgentMail, Deepgram, Box, and Custom API for Vapi (`https://api.vapi.ai`).
+4. Open a terminal on the Sprite, then:
+
+       git clone https://github.com/Ultraviolet01/Tollbane && cd Tollbane
+       cp .env.example .env      # fill in the connector addresses and a webhook secret
+       bash deploy/setup.sh
+
+5. Make the Sprite's URL public (`fly sprites config update --url-auth public`), then:
+
+       bash deploy/run.sh webhook https://your-sprite-url
+
+   Requests without your webhook secret are refused.
+6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
+7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
+8. Weekly scans, reminders and replies need the Sprite awake too. It stays up for 15 minutes after each email, and then sleeps when nobody is using it. Have a timer open `https://your-sprite-url/wake` every 5 minutes. [cron-job.org](https://cron-job.org) does this for free. `.github/workflows/wake.yml` is a spare: put your own address in it, but GitHub can run it hours late, and pauses it after 60 days without a change. On Sprites 2 you can use a Sprite automation instead.
+
+It starts in practice mode, so no real company is contacted until you set `TOLLBANE_MODE=live`.
+
+**On your own computer instead:** fill in `.env` the same way, run `python3 start.py` once so everything is installed, then `bash deploy/run.sh poll`.
+
+### Connect Gmail
+
+Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. To switch Google on:
+
+1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
+2. Set up the consent screen as **External**. Use `/privacy` on your site as the privacy policy.
+3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
+4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
+
 ## Known limits
 
 - No real company has been phoned or emailed yet. The full test used a made-up one.
@@ -169,7 +223,7 @@ Until the review is done, Google also limits Tollbane to 100 people.
 
 ## More
 
-- **[Run your own](docs/setup.md)**, and how each part works
+- **[How each part works](docs/setup.md)**
 - **[What was tested](docs/tests.md)**, and the safety promises
 
 [MIT license](LICENSE). The fonts have [their own license](tollbane/static/FONTS-LICENSE.txt). Company names and logos belong to their owners.

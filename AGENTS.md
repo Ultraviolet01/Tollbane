@@ -30,7 +30,7 @@ Only the tests: `python3 start.py test`. Only the demo: `python3 start.py`. One 
 | Deepgram: voice notes, second transcript of a call | `tollbane/services.py`, `tollbane/voice.py` | `test_voice.py`, `test_phone.py` |
 | Keys stay in the Sprites connectors | `.env.example` asks for addresses, not keys. `tollbane/services.py` and `tollbane/ais.py` send none, and `tollbane/ai.py` sends the word `held-by-connector` | No test. Read the code |
 
-What happened on the live server, with times, is in [docs/tests.md](docs/tests.md). Setup is in [docs/setup.md](docs/setup.md).
+What happened on the live server, with times, is in [docs/tests.md](docs/tests.md). How to run your own is in [the README](README.md#run-your-own-on-a-sprite), and how each part works is in [docs/setup.md](docs/setup.md).
 
 ## What is not proven
 

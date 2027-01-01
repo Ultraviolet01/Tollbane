@@ -4,24 +4,7 @@
 
 ## Run it on a Sprite
 
-1. In Telegram, message **@BotFather**, send `/newbot`, and keep the token private.
-2. In the Fly.io dashboard, open **Sprites, Connectors** and add **Custom API** connectors for Telegram: `https://api.telegram.org/bot<token>` and, for file downloads, `https://api.telegram.org/file/bot<token>`. Give only this Sprite access.
-3. Optional connectors: Gemini, Custom API for OkeyMeta (`https://api.okeymeta.com.ng`) and Groq (`https://api.groq.com`), Anthropic, AgentMail, Deepgram, Box, and Custom API for Vapi (`https://api.vapi.ai`).
-4. Copy this folder to the Sprite, then:
-
-       cp .env.example .env      # fill in the connector addresses
-       bash deploy/setup.sh
-
-5. Make the Sprite's URL public (`fly sprites config update --url-auth public`), then:
-
-       bash deploy/run.sh webhook https://your-sprite-url
-
-   Requests without your webhook secret are refused.
-6. Send your bot `/start`. If `TOLLBANE_OWNER_ID` is empty it replies with your ID. Add that to `.env` and restart the service.
-7. If you use AgentMail, run `bash deploy/run.sh mailhook https://your-sprite-url`, so a reply wakes the Sprite.
-8. Weekly scans, reminders and replies need the Sprite awake too. It stays up for 15 minutes after each email, and then sleeps when nobody is using it. Have a timer open `https://your-sprite-url/wake` every 5 minutes. [cron-job.org](https://cron-job.org) does this for free. `.github/workflows/wake.yml` is a spare: put your own address in it, but GitHub can run it hours late, and pauses it after 60 days without a change. On Sprites 2 you can use a Sprite automation instead.
-
-To run on your own computer instead: set the same values and use `python -m tollbane`.
+All the steps are in the README: [Run your own on a Sprite](../README.md#run-your-own-on-a-sprite).
 
 ## Real requests
 
@@ -31,12 +14,7 @@ In live mode the owner of the account sends the email, because companies trust t
 2. It looks in your Gmail for the company's answer. Only an answer from the company's own address counts.
 3. It keeps listening for 60 days, so "we got your email" is never taken as the final answer.
 
-Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. To switch Google on:
-
-1. In [Google Cloud](https://console.cloud.google.com), make a project and enable the **Gmail API**.
-2. Set up the consent screen as **External**. Use `/privacy` on your site as the privacy policy.
-3. Make an OAuth client of type **Web application**, with the redirect address `https://your-site/gmail/back`.
-4. Sign in on your website and paste the two codes on `/setup`, which only the owner can open. Or put them in `.env` with `TOLLBANE_SITE`, and restart.
+Tollbane asks Google for two Gmail permissions, `gmail.readonly` and `gmail.send`. It can't change or delete mail. How to switch Google on is in the README: [Connect Gmail](../README.md#connect-gmail).
 
 While your Google app is in testing, only people on its test list can use it, up to 100. Once you publish it, anyone can sign in past [Google's warning](../README.md#googles-warning-when-you-sign-in), still up to 100 people. Removing the warning and the limit needs Google's review, and because Tollbane reads mail that includes a yearly security assessment.
 
