@@ -23,17 +23,31 @@ This plays a whole practice cancellation in the terminal and contacts nobody.
 
 ## What it does
 
-1. **Finds.** It reads your Gmail for receipts, free trials and price rises, and a bank statement if you add one. It keeps only the company, price and date.
-2. **Warns.** It tells you two days before a trial ends, a plan renews or a price goes up.
-3. **Asks.** You see the exact email. One yes sends it once, and you have 15 seconds to stop it.
-4. **Checks the answer.** Only clear words from the company's own address are **Proven**. Anything vague is **Not proven**, and it keeps watching for 60 days.
-5. **Keeps watching your money.** After the next billing date it checks your new statement. If they charged you again, it writes the letter to your bank.
+![Six real screens: it finds the charges, finds how to cancel, asks for your yes, sends the email, reads the reply, and shows the proof](docs/cancelling.png)
 
-This is a real message it sent, two days before the charge:
+1. **Finds what you pay for.** It reads your Gmail for receipts, free trials, renewals and price rises, and a bank statement if you add one. It also spots trials that turned paid and double charges. It keeps only the company, price and date.
+2. **Warns you in time.** Two days before a trial ends, a plan renews or a price goes up.
+3. **Finds how to cancel.** You press **Cancel it**. It looks for a contact on the company's own website, and asks you if it can't find one it trusts. It never guesses. If leaving may cost a fee, it says so first.
+4. **Asks for your yes.** You see the exact email. One yes sends it once, and you have 15 seconds to stop it.
+5. **Cancels it.**
+
+   | How the company takes cancellations | What Tollbane does |
+   | --- | --- |
+   | By email | Sends the request from your own Gmail, because companies trust that address |
+   | By phone | Tells you what to say, what to refuse and what to write down. With a paid phone number it can make the call itself |
+   | Through Apple, Google Play or Amazon | Takes you to the right page, because only they can stop it |
+   | On its own website | Shows you their cancel page if it found one, and you press the button |
+
+6. **Deals with the reply.** If they ask for your account number, it shows you, and sends your answer after another yes. If they go quiet, it tells you after 3, 7 and 14 days and offers a follow-up. It listens for 60 days.
+7. **Checks the answer.** Clear words from the company's own address are **Proven**. "You're all set!" is **Not proven**. A screenshot from you is read, then marked "Confirmed by you", because a picture can be edited.
+8. **Keeps the proof.** One file with the request, your yes, their reply and every step with its time.
+9. **Watches your money afterwards.** It checks your next statement. If they charged you again, even under a name like "Apple", it asks you, and can write the letter to your bank.
+
+Everything works on the website and in Telegram, where you can also start with a voice note, like "cancel my Netflix". A voice note can never approve anything.
+
+This is a real warning it sent, two days before a charge:
 
 ![A Telegram message from Tollbane: "Anthropic PBC will charge you on 2027-01-03. Cancel before then if you don't want it."](docs/warning.jpg)
-
-If Apple, Google Play or Amazon takes the payment, only they can stop it. Tollbane takes you there, reads your screenshot, and marks it "Confirmed by you", because a picture can be edited.
 
 ## How it runs on Fly.io
 
