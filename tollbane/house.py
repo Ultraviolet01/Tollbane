@@ -324,7 +324,7 @@ class House:
         self._timer()
 
     def woken(self):
-        """The timer called. See the README, "Run it on a Sprite"."""
+        """The timer called. See docs/setup.md, "Run it on a Sprite"."""
         self.accounts.note("woken", iso(self.accounts.clock()))
         if self.accounts.note("timer quiet"):
             self.accounts.note("timer quiet", "")

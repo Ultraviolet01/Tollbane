@@ -1,4 +1,4 @@
-# What Tollbane uses directly. requirements.txt is made from this file: see "Tests" in the README.
+# What Tollbane uses directly. requirements.txt is made from this file: see "Tests" in docs/tests.md.
 pypdf>=6
 anthropic>=2
 segno>=1.6

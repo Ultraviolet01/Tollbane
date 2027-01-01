@@ -203,7 +203,7 @@ def server(app, port=8080):
         def do_GET(self):
             if self.path == "/health":
                 return self._reply(200)
-            if self.path == "/wake":                     # a timer elsewhere calls this: see the README
+            if self.path == "/wake":                     # a timer elsewhere calls this: see docs/setup.md
                 return self._wake()
             self._site("GET") if site else self._reply(404, "")
 
