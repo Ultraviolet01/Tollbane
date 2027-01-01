@@ -12,6 +12,10 @@ In the UK alone, [almost 10 million subscriptions are unwanted](https://www.gov.
 
 ## See it now
 
+**Watch the demo** (3 minutes, with subtitles):
+
+[![Watch the demo on YouTube: "Cancelled? Prove it."](docs/demo.jpg)](https://www.youtube.com/watch?v=VLoagESHUsU)
+
 **Live site:** https://tollbane-b7rha.sprites.app. Google shows a warning first: [here is why](#googles-warning-when-you-sign-in).
 
 **On your own computer, without any account** (Python 3.12 or newer):
